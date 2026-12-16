@@ -1,0 +1,302 @@
+# Multi-arch build chain for the toolkit CI images (docker/ci/Dockerfile).
+#
+# Design:
+#   - One build job per (architecture, image target): amd64 on the Debian
+#     runner, arm64 on the Oracle runner. Each job builds, smoke-tests and
+#     pushes a single `<version>-<arch>` tag to this project's registry, so a
+#     slow or interrupted upload costs one image, not the whole matrix.
+#   - A manifest job then assembles the multi-arch `<version>` (+ latest)
+#     manifests from the registry-side arch tags — no cross-arch emulation.
+#   - Tags follow the upstream base versions (see docker/ci/versions.env):
+#     utility → full Alpine release (e.g. 3.24.2) read from the built image,
+#     android-jdk → Temurin tag (27_35), zygisk-rust → Rust (1.99.1),
+#     webui-bun → Bun (1.4.4), plugin-bun → Bun (1.4.4).
+#   - Consumers must pin an immutable `<version>` tag (or digest); `latest`
+#     exists only as a convenience and MUST NOT be referenced from consumer
+#     pipelines.
+#
+# Push permissions use CI_JOB_TOKEN against this project's own registry —
+# no extra token required.
+
+.docker:build:base:
+  stage: image
+  image: "docker:29-cli"
+  services:
+    - name: "docker:29-dind"
+      command: ["--tls=false", "--mtu=1400"]
+  variables:
+    DOCKER_HOST: "tcp://docker:2375"
+    DOCKER_TLS_CERTDIR: ""
+    DOCKER_DRIVER: overlay2
+    BUILDKIT_PROGRESS: "plain"
+  # One job per image target. When all five targets shared a single job, the
+  # first cold run had to push every multi-GB image through the runner's uplink
+  # inside one timeout: jobs 19042918705 and 19050170158 both died at 3h while
+  # still pushing zygisk-rust, and an interrupted push commits no layers, so the
+  # next attempt re-uploaded everything from scratch -- a death spiral no
+  # timeout value can win. Per-target jobs keep the pushes that already
+  # completed, and a retry costs one image instead of five.
+  parallel:
+    matrix:
+      - MAGISK_CI_TARGET:
+          - utility
+          - android-jdk
+          - zygisk-rust
+          - webui-bun
+          - plugin-bun
+  retry:
+    max: 1
+    when:
+      - runner_system_failure
+      - stuck_or_timeout_failure
+  # Per target now: the worst single image (zygisk-rust, a full Rust toolchain
+  # plus four Android targets) is a few GB, which fits 2h even at the domestic
+  # runner's ~1 MB/s sustained push. A cold five-in-one run needed 60 min twice
+  # and 3h twice (2026-12-16/17) and never finished.
+  timeout: "2h"
+  # Inherited default is interruptible: true, which lets any later commit to main
+  # auto-cancel a build already 80+ min deep (job 19037261503 was cancelled at
+  # 5145s mid-push by a Renovate merge). A build must run to its own end.
+  interruptible: false
+  before_script:
+    - |
+      set -eu
+      . ./docker/ci/versions.env
+      export MAGISK_CI_REGISTRY_IMAGE="$CI_REGISTRY_IMAGE"
+      export MAGISK_CI_ARCH_TAG
+      echo "$CI_JOB_TOKEN" | docker login "$CI_REGISTRY" -u gitlab-ci-token --password-stdin
+      # dind is cold per job; a container-driver builder enables the shared
+      # registry cache below (the default docker driver cannot export it).
+      # The builder is a fresh container that does NOT inherit the dind
+      # daemon's proxy, so the domestic runner must inject it explicitly or
+      # docker.io metadata lookups time out (pipeline 3206948236).
+      set -- --name mci-cache --driver docker-container
+      if [ -n "${MAGISK_CI_HTTP_PROXY:-}" ]; then
+        set -- "$@" \
+          --driver-opt "env.HTTP_PROXY=${MAGISK_CI_HTTP_PROXY}" \
+          --driver-opt "env.HTTPS_PROXY=${MAGISK_CI_HTTP_PROXY}"
+      fi
+      docker buildx create "$@" --use --bootstrap
+  script:
+    - |
+      set -eu
+      # POSIX sh (alpine ash) — no arrays.
+      BUILD_ARGS="--build-arg ALPINE_VERSION=${MAGISK_CI_ALPINE_VERSION} \
+        --build-arg ALPINE_MIRROR=${MAGISK_CI_ALPINE_MIRROR:-} \
+        --build-arg DEB_MIRROR=${MAGISK_CI_DEB_MIRROR:-} \
+        --build-arg GH_VERSION=${MAGISK_CI_GH_VERSION} \
+        --build-arg TEMURIN_TAG=${MAGISK_CI_TEMURIN_TAG} \
+        --build-arg RUST_TAG=${MAGISK_CI_RUST_TAG} \
+        --build-arg BUN_TAG=${MAGISK_CI_BUN_TAG}"
+      target="${MAGISK_CI_TARGET:?build matrix does not define MAGISK_CI_TARGET}"
+        # mode=min keeps only the layers this target needs, so the cache upload
+        # over the domestic uplink stays bounded -- and the ref must therefore be
+        # per-target: a shared ref means every export overwrites the previous
+        # target's cache, nothing ever hits (0 CACHED lines in job 19037261503),
+        # and each run rebuilds and re-pushes multi-GB images from scratch.
+        BUILD_CACHE_REF="${MAGISK_CI_REGISTRY_IMAGE}/buildcache:${MAGISK_CI_ARCH_TAG}-${target}"
+        echo "=== building ${target} (linux/${MAGISK_CI_DOCKER_ARCH}) ==="
+        # shellcheck disable=SC2086
+        docker buildx build \
+          --platform "linux/${MAGISK_CI_DOCKER_ARCH}" \
+          --target "$target" \
+          $BUILD_ARGS \
+          --cache-from "type=registry,ref=${BUILD_CACHE_REF}" \
+          --cache-to "type=registry,ref=${BUILD_CACHE_REF},mode=min" \
+          --file docker/ci/Dockerfile \
+          --tag "magisk-ci-tmp:${target}" \
+          --load \
+          .
+        # Smoke test: assert the baked toolchain actually runs on this arch.
+        case "$target" in
+          utility)
+            docker run --rm --entrypoint sh "magisk-ci-tmp:${target}" -c 'gh --version && shellcheck --version | head -n1'
+            ;;
+          android-jdk)
+            docker run --rm --entrypoint sh "magisk-ci-tmp:${target}" -c 'java --version && fakeroot --version'
+            ;;
+          zygisk-rust)
+            docker run --rm --entrypoint sh "magisk-ci-tmp:${target}" -c 'rustc --version && cargo --version && rustup target list --installed | grep -q aarch64-linux-android'
+            ;;
+          webui-bun)
+            docker run --rm --entrypoint sh "magisk-ci-tmp:${target}" -c 'bun --version && git --version'
+            ;;
+          plugin-bun)
+            docker run --rm --entrypoint sh "magisk-ci-tmp:${target}" -c 'bun --version && git --version && python3 --version'
+            ;;
+        esac
+        case "$target" in
+          utility)
+            # Tag follows the full Alpine release of the base image (e.g. 3.24.2).
+            UTILITY_ALPINE_RELEASE="$(docker run --rm --entrypoint sh "magisk-ci-tmp:${target}" -c 'cat /etc/alpine-release')"
+            echo "UTILITY_ALPINE_RELEASE=${UTILITY_ALPINE_RELEASE}" >> magisk_ci_image.env
+            docker tag "magisk-ci-tmp:${target}" "${MAGISK_CI_REGISTRY_IMAGE}/utility:${UTILITY_ALPINE_RELEASE}-${MAGISK_CI_ARCH_TAG}"
+            docker tag "magisk-ci-tmp:${target}" "${MAGISK_CI_REGISTRY_IMAGE}/utility:${MAGISK_CI_ALPINE_VERSION}-${MAGISK_CI_ARCH_TAG}"
+            docker push "${MAGISK_CI_REGISTRY_IMAGE}/utility:${UTILITY_ALPINE_RELEASE}-${MAGISK_CI_ARCH_TAG}"
+            docker push "${MAGISK_CI_REGISTRY_IMAGE}/utility:${MAGISK_CI_ALPINE_VERSION}-${MAGISK_CI_ARCH_TAG}"
+            ;;
+          android-jdk)
+            docker tag "magisk-ci-tmp:${target}" "${MAGISK_CI_REGISTRY_IMAGE}/android-jdk:${MAGISK_CI_TEMURIN_VERSION}-${MAGISK_CI_ARCH_TAG}"
+            docker push "${MAGISK_CI_REGISTRY_IMAGE}/android-jdk:${MAGISK_CI_TEMURIN_VERSION}-${MAGISK_CI_ARCH_TAG}"
+            ;;
+          zygisk-rust)
+            docker tag "magisk-ci-tmp:${target}" "${MAGISK_CI_REGISTRY_IMAGE}/zygisk-rust:${MAGISK_CI_RUST_VERSION}-${MAGISK_CI_ARCH_TAG}"
+            docker push "${MAGISK_CI_REGISTRY_IMAGE}/zygisk-rust:${MAGISK_CI_RUST_VERSION}-${MAGISK_CI_ARCH_TAG}"
+            ;;
+          webui-bun)
+            docker tag "magisk-ci-tmp:${target}" "${MAGISK_CI_REGISTRY_IMAGE}/webui-bun:${MAGISK_CI_BUN_VERSION}-${MAGISK_CI_ARCH_TAG}"
+            docker push "${MAGISK_CI_REGISTRY_IMAGE}/webui-bun:${MAGISK_CI_BUN_VERSION}-${MAGISK_CI_ARCH_TAG}"
+            ;;
+          plugin-bun)
+            docker tag "magisk-ci-tmp:${target}" "${MAGISK_CI_REGISTRY_IMAGE}/plugin-bun:${MAGISK_CI_BUN_VERSION}-${MAGISK_CI_ARCH_TAG}"
+            docker push "${MAGISK_CI_REGISTRY_IMAGE}/plugin-bun:${MAGISK_CI_BUN_VERSION}-${MAGISK_CI_ARCH_TAG}"
+            ;;
+        esac
+  artifacts:
+    reports:
+      dotenv: magisk_ci_image.env
+
+# Images are rebuilt only when their definition changes, and only on the
+# default branch: scheduled pipelines exist solely for Renovate, MR pipelines
+# must never publish tags, and a manual (web/api) run always rebuilds. Without
+# the changes gate, every Renovate merge to main re-ran the full five-image
+# build and re-pushed multi-GB layers through the runner's ~1.8 MB/s uplink.
+.rules:docker_images:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE == "pipeline"'
+      when: never
+    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      changes:
+        - "docker/ci/**/*"
+        - ".gitlab/ci/docker.yml"
+    - when: never
+
+docker:build:amd64:
+  extends:
+    - .docker:build:base
+    - .rules:docker_images
+  tags:
+    - magisk-amd64-linux
+  variables:
+    MAGISK_CI_DOCKER_ARCH: "amd64"
+    # Domestic runner: rewrite the alpine repos to a fast mirror at build time
+    # (Dockerfile ARG ALPINE_MIRROR). The arm64 runner keeps the official CDN.
+    MAGISK_CI_ALPINE_MIRROR: "https://mirrors.tuna.tsinghua.edu.cn/alpine/"
+    # apt mirror root for the ubuntu/debian based targets (android-jdk,
+    # zygisk-rust). Their default CDNs answer at ~50 kB/s through this runner's
+    # proxy and 503 mid-install (job 19041187721); TUNA is the same mirror the
+    # apk fallback already trusts.
+    MAGISK_CI_DEB_MIRROR: "http://mirrors.tuna.tsinghua.edu.cn"
+    # Same egress the host docker daemon uses (proxy.conf on the runner box);
+    # consumed by the buildx builder bootstrap above.
+    MAGISK_CI_HTTP_PROXY: "http://10.33.207.217:7890"
+    MAGISK_CI_ARCH_TAG: "amd64"
+
+docker:build:arm64:
+  extends:
+    - .docker:build:base
+    - .rules:docker_images
+  tags:
+    - magisk-arm64-linux
+  variables:
+    MAGISK_CI_DOCKER_ARCH: "arm64"
+    MAGISK_CI_ARCH_TAG: "arm64"
+
+# Assemble the multi-arch manifests from the registry-side arch tags. This job
+# never builds anything: imagetools only stitches existing manifests together,
+# so it can run on either architecture.
+docker:manifest:
+  extends: .rules:docker_images
+  stage: image
+  image: "docker:29-cli"
+  variables:
+    DOCKER_HOST: "tcp://docker:2375"
+    DOCKER_TLS_CERTDIR: ""
+    MAGISK_CI_TARGETS: "utility android-jdk zygisk-rust webui-bun plugin-bun"
+  needs:
+    - job: docker:build:amd64
+      parallel:
+        matrix:
+          - MAGISK_CI_TARGET: utility
+      artifacts: true
+    - job: docker:build:amd64
+      parallel:
+        matrix:
+          - MAGISK_CI_TARGET: android-jdk
+      artifacts: false
+    - job: docker:build:amd64
+      parallel:
+        matrix:
+          - MAGISK_CI_TARGET: zygisk-rust
+      artifacts: false
+    - job: docker:build:amd64
+      parallel:
+        matrix:
+          - MAGISK_CI_TARGET: webui-bun
+      artifacts: false
+    - job: docker:build:amd64
+      parallel:
+        matrix:
+          - MAGISK_CI_TARGET: plugin-bun
+      artifacts: false
+    - job: docker:build:arm64
+      parallel:
+        matrix:
+          - MAGISK_CI_TARGET: utility
+      artifacts: true
+    - job: docker:build:arm64
+      parallel:
+        matrix:
+          - MAGISK_CI_TARGET: android-jdk
+      artifacts: false
+    - job: docker:build:arm64
+      parallel:
+        matrix:
+          - MAGISK_CI_TARGET: zygisk-rust
+      artifacts: false
+    - job: docker:build:arm64
+      parallel:
+        matrix:
+          - MAGISK_CI_TARGET: webui-bun
+      artifacts: false
+    - job: docker:build:arm64
+      parallel:
+        matrix:
+          - MAGISK_CI_TARGET: plugin-bun
+      artifacts: false
+  resource_group: "magisk-ci-toolkit-image-manifest"
+  before_script:
+    - |
+      set -eu
+      . ./docker/ci/versions.env
+      echo "$CI_JOB_TOKEN" | docker login "$CI_REGISTRY" -u gitlab-ci-token --password-stdin
+  script:
+    - |
+      set -eu
+      create_manifest() {
+        target="$1"
+        version="$2"
+        docker buildx imagetools create \
+          --tag "${CI_REGISTRY_IMAGE}/${target}:${version}" \
+          "${CI_REGISTRY_IMAGE}/${target}:${version}-amd64" \
+          "${CI_REGISTRY_IMAGE}/${target}:${version}-arm64"
+        docker buildx imagetools create \
+          --tag "${CI_REGISTRY_IMAGE}/${target}:latest" \
+          "${CI_REGISTRY_IMAGE}/${target}:${version}-amd64" \
+          "${CI_REGISTRY_IMAGE}/${target}:${version}-arm64"
+      }
+      create_manifest utility "${UTILITY_ALPINE_RELEASE:?alpine release missing from arch jobs}"
+      create_manifest utility "${MAGISK_CI_ALPINE_VERSION}"
+      create_manifest android-jdk "${MAGISK_CI_TEMURIN_VERSION}"
+      create_manifest zygisk-rust "${MAGISK_CI_RUST_VERSION}"
+      create_manifest webui-bun "${MAGISK_CI_BUN_VERSION}"
+      create_manifest plugin-bun "${MAGISK_CI_BUN_VERSION}"
+      echo "=== published multi-arch manifests ==="
+      echo "utility:      ${UTILITY_ALPINE_RELEASE}, ${MAGISK_CI_ALPINE_VERSION}"
+      echo "android-jdk:  ${MAGISK_CI_TEMURIN_VERSION}"
+      echo "zygisk-rust:  ${MAGISK_CI_RUST_VERSION}"
+      echo "webui-bun:    ${MAGISK_CI_BUN_VERSION}"
+      echo "plugin-bun:   ${MAGISK_CI_BUN_VERSION}"
