@@ -113,7 +113,7 @@ typecheck, test, and build after `bun install --frozen-lockfile`.
 
 ```yaml
 include:
-  - project: magisk3171/magisk-ci-toolkit
+  - project: magisk3171/shared/magisk-ci-toolkit
     ref: "<full-40-character-commit-sha>"
     file: /.gitlab/ci/frontend.yml
 
@@ -238,7 +238,7 @@ Consumer repositories should include this file from the toolkit project:
 
 ```yaml
 include:
-  - project: magisk3171/magisk-ci-toolkit
+  - project: magisk3171/shared/magisk-ci-toolkit
     ref: "<full-40-character-commit-sha>"
     file: /.gitlab/ci/android.yml
 
@@ -309,10 +309,10 @@ together with `.gitlab/ci/android.yml` and define thin project jobs with
 
 ```yaml
 include:
-  - project: magisk3171/magisk-ci-toolkit
+  - project: magisk3171/shared/magisk-ci-toolkit
     ref: "<full-40-character-commit-sha>"
     file: /.gitlab/ci/android.yml
-  - project: magisk3171/magisk-ci-toolkit
+  - project: magisk3171/shared/magisk-ci-toolkit
     ref: "<full-40-character-commit-sha>"
     file: /.gitlab/ci/android-release.yml
 ```
@@ -656,7 +656,7 @@ The `/.gitlab/ci/gitlab-qq.yml` template provides reusable GitLab jobs for authe
 
 ```yaml
 include:
-  - project: magisk3171/magisk-ci-toolkit
+  - project: magisk3171/shared/magisk-ci-toolkit
     ref: "<full-40-character-commit-sha>"
     file: /.gitlab/ci/gitlab-qq.yml
 
