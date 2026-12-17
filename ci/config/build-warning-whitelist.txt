@@ -27,8 +27,11 @@
 # - Every entry must name the upstream defect; when the upstream ships a fix,
 #   remove the entry in the same change that bumps the dependency.
 
-# The detekt Gradle plugin itself calls Configuration.setVisible while applying
-# (DetektBasePlugin.kt:60) and while configuring plugin dependencies
-# (DetektPlugin.kt:124). The deprecated call is inside the plugin, so no consumer
-# repo can remove it; revisit when detekt drops the call.
-* | *build.gradle.kts | gradle-deprecation:Configuration.setVisible(boolean) | upstream detekt Gradle plugin (DetektBasePlugin.kt:60, DetektPlugin.kt:124) | owner 2026-11-23
+# The Kover Gradle plugin (org.jetbrains.kotlinx.kover, kover 0.9.11) makes the
+# deprecated Configuration.setVisible and Task.getAnt calls in its own apply
+# internals; in XposedSmsCode the trace stack bottoms out at the plugin application
+# (build.gradle.kts:129), and MiPushFramework applies the same plugin version. The
+# earlier detekt attribution was wrong. The calls are inside the plugin, so no
+# consumer repo can remove them; revisit when kover drops the calls.
+* | *build.gradle.kts | gradle-deprecation:Configuration.setVisible(boolean) | upstream Kover Gradle plugin (org.jetbrains.kotlinx.kover 0.9.11 apply internals) | owner 2026-12-17
+* | *build.gradle.kts | gradle-deprecation:Task.getAnt() | upstream Kover Gradle plugin (org.jetbrains.kotlinx.kover 0.9.11 apply internals) | owner 2026-12-17

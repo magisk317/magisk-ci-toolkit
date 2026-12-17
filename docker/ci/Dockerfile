@@ -115,11 +115,17 @@ COPY docker/ci/set-deb-mirror.sh /usr/local/bin/set-deb-mirror.sh
 # security.ubuntu.com (IPv6-only CDN answers, no IPv6 route on the exit), so a
 # default-sources update hangs and then 502s. Probe with a short timeout; on
 # failure the fallback script rewrites the sources to a reachable mirror.
+# ca-certificates is baked at its current version so job before_script blocks
+# (e.g. .gitlab/ci/android.yml) that apt-install it find it already current:
+# upgrading it during a job runs the Ubuntu 26.04 postinst, which prints
+# 'rehash: warning: skipping ca-certificates.crt, it does not contain exactly
+# one certificate or CRL' into every job log.
 RUN { [ -z "$DEB_MIRROR" ] || /usr/local/bin/set-deb-mirror.sh "$DEB_MIRROR"; } \
     ; apt-get -o Acquire::http::Timeout=8 -o Acquire::https::Timeout=8 update -qq \
     || /usr/local/bin/mirror-fallback.sh \
     ; apt-get -o Acquire::Retries=3 update -qq \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates \
     git \
     fakeroot \
     zip \
