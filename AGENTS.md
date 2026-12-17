@@ -21,6 +21,12 @@ checkout, Android CI, release, security, notification, and code-generation behav
   fetches the scripts at runtime is a second copy of it. Both must equal `MAGISK_CI_TOOLKIT_REF`.
   `ci/verify_toolkit_pin.sh` checks the GitLab includes and every GitHub toolkit ref; a workflow
   that resolves a ref at runtime (`${{ ... }}`) is reported as dynamic rather than verified.
+- Consistency is not existence. The same guard asks the toolkit project whether the pinned commit is
+  still on a branch or a tag, because a pin retired by a history rewrite or a project recreation
+  passes every local comparison -- it stays fetchable by SHA while a merged merge-request ref and
+  `uploadpack.allowAnySHA1InWant` hold it -- and the only symptom is pipelines that quietly stop
+  building. `MAGISK_TOOLKIT_PIN_REACHABILITY=off` skips that probe, and a probe that cannot be
+  answered warns instead of failing so a build box without egress can still ship.
 - Tags and full commit SHAs must be fetched directly and checked out detached. Do not pass them to
   `git clone --branch`, and do not silently fall back from a missing ref to `main` or another moving
   ref.

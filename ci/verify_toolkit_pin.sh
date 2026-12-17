@@ -145,6 +145,75 @@ if [[ -d "$root_dir/.github" ]]; then
   done
 fi
 
+# Everything above is local arithmetic on the consumer's own files: it proves
+# the pin is *consistent*, never that the toolkit project still serves it. Two
+# real breakages looked clean by those rules — magisk-build-logic pinned
+# 28b7c310 and the rest of the fleet pinned eb1d0c3c, and both died when the
+# toolkit project was deleted and recreated: one became an instant 404 that
+# turned every pipeline into a 0-job config failure, the other stayed fetchable
+# by SHA (refs/merge-requests/2/head plus uploadpack.allowAnySHA1InWant) and
+# would have vanished at the next garbage collection without any earlier sign.
+# This endpoint lists the branches and tags whose history contains the commit,
+# so an empty answer means no ref is protecting the pin anymore.
+verify_pin_reachable() {
+  local base="$1" body code rc
+  local -a auth=()
+  if [[ -z "$base" ]]; then
+    echo "note: empty toolkit probe URL; skipped the pin reachability probe" >&2
+    return 0
+  fi
+  if ! command -v curl >/dev/null 2>&1; then
+    echo "note: curl is unavailable; skipped the pin reachability probe" >&2
+    return 0
+  fi
+  if [[ -n "${GITLAB_TOKEN:-}" ]]; then
+    auth=(-H "PRIVATE-TOKEN: ${GITLAB_TOKEN}")
+  elif [[ -n "${CI_JOB_TOKEN:-}" ]]; then
+    auth=(-H "JOB-TOKEN: ${CI_JOB_TOKEN}")
+  fi
+  body="$(mktemp)"
+  code="$(curl -s -o "$body" -w '%{http_code}' ${auth[@]+"${auth[@]}"} \
+    "${base%/}/repository/commits/${expected_ref}/refs")"
+  rc=$?
+  if (( rc != 0 )); then
+    # Cannot ask: no egress, TLS trouble, name not resolvable. The consistency
+    # checks already ran, so warn instead of taking every build down.
+    printf 'note: could not probe the toolkit project for %s (curl exit %s); skipped the reachability probe\n' "$expected_ref" "$rc" >&2
+    rm -f "$body"
+    return 0
+  fi
+  case "$code" in
+    404)
+      printf 'toolkit pin %s is not present in the toolkit project (HTTP 404 from %s): the commit was never pushed there or the project was recreated. Repin to a commit on the toolkit main branch.\n' "$expected_ref" "${base%/}" >&2
+      rm -f "$body"
+      return 1
+      ;;
+    200|000)
+      # 000 is a non-HTTP transport (file:// in the tests); the body decides.
+      if grep -q '"name"' "$body"; then
+        rm -f "$body"
+        return 0
+      fi
+      printf 'toolkit pin %s is on no branch or tag of the toolkit project (probe answered %s): it only stays fetchable while a merged merge-request ref and allowAnySHA1InWant hold it, so every include of it breaks silently at the next garbage collection or project recreation. Repin to a commit on the toolkit main branch.\n' "$expected_ref" "$body" >&2
+      rm -f "$body"
+      return 1
+      ;;
+    *)
+      printf 'note: toolkit probe for %s returned HTTP %s; skipped the reachability probe\n' "$expected_ref" "$code" >&2
+      rm -f "$body"
+      return 0
+      ;;
+  esac
+}
+
+if [[ "${MAGISK_TOOLKIT_PIN_REACHABILITY:-on}" != off ]]; then
+  probe_base="${MAGISK_CI_TOOLKIT_PROBE_URL-}"
+  if [[ -z "$probe_base" && -n "${CI_API_V4_URL:-}" ]]; then
+    probe_base="${CI_API_V4_URL%/}/projects/magisk3171%2Fshared%2Fmagisk-ci-toolkit"
+  fi
+  verify_pin_reachable "${probe_base:-https://gitlab.com/api/v4/projects/magisk3171%2Fshared%2Fmagisk-ci-toolkit}" || exit 1
+fi
+
 summary="$(printf 'CI toolkit pin verified: %s (%d includes, %d GitHub refs' "$ref" "${#refs[@]}" "$github_pins")"
 if (( dynamic_refs > 0 )); then
   summary="$(printf '%s, %d dynamic refs not resolvable here' "$summary" "$dynamic_refs")"

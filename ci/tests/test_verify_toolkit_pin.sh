@@ -25,6 +25,17 @@ sha_other="$(printf 'b%.0s' {1..40})"
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 
+# The guard also asks the toolkit project whether the pinned commit is still on
+# a ref. These fixtures pin 40-character strings of repeated letters, so the
+# probe is pointed at a local file:// tree the harness controls; the guard reads
+# the body for any non-HTTP transport, so the same assertion path runs offline.
+probe_dir="$tmp_dir/probe"
+probe_refs="$probe_dir/repository/commits/$sha_pinned/refs"
+mkdir -p "$(dirname "$probe_refs")"
+on_main='[{"type":"branch","name":"main"}]'
+printf '%s\n' "$on_main" > "$probe_refs"
+export MAGISK_CI_TOOLKIT_PROBE_URL="file://$probe_dir"
+
 build_consumer() {
   local dir="$1"
   mkdir -p "$dir/.github/workflows" "$dir/.github/actions/resolve-ci-toolkit" "$dir/scripts"
@@ -188,6 +199,53 @@ if ! output="$(MAGISK_CI_TOOLKIT_REF="$upper_ref" bash "$guard" --root "$upper" 
   exit 1
 fi
 
+# Consistency is not existence. A pin the toolkit project no longer lists on any
+# ref stays fetchable by SHA while a merged merge-request ref and
+# allowAnySHA1InWant hold it, so every face above agrees and the only symptom is
+# a pipeline that stops building. Two of those cost the fleet its CI when the
+# toolkit project was deleted and recreated: one pin went straight to 404, the
+# other survived as a dangling object with nothing left to protect it.
+reachable="$tmp_dir/pin-on-a-ref"
+build_consumer "$reachable"
+expect_pass "$reachable" "a pin the probe reports on main"
+
+printf '[]\n' > "$probe_refs"
+status=0
+output="$(bash "$guard" --root "$reachable" 2>&1)" || status=$?
+(( status != 0 )) || fail "a toolkit pin on no branch or tag was accepted"
+printf '%s\n' "$output" | grep -qF -- 'on no branch or tag' || {
+  printf 'FAIL: dangling pin rejected for the wrong reason:\n%s\n' "$output" >&2
+  exit 1
+}
+
+# The escape hatch has to work, or a probe outage takes every build in the fleet
+# down with no way to ship.
+status=0
+probe_off="$(MAGISK_TOOLKIT_PIN_REACHABILITY=off bash "$guard" --root "$reachable" 2>&1)" || status=$?
+(( status == 0 )) || {
+  printf 'FAIL: MAGISK_TOOLKIT_PIN_REACHABILITY=off still failed the probe:\n%s\n' "$probe_off" >&2
+  exit 1
+}
+printf '%s\n' "$probe_off" | grep -qF -- 'CI toolkit pin verified' || {
+  printf 'FAIL: the disabled probe did not reach the summary line:\n%s\n' "$probe_off" >&2
+  exit 1
+}
+
+# A probe that cannot be answered (a build box without egress, say) must warn
+# and let the consistency verdict stand, never invent a failure.
+status=0
+probe_out="$(MAGISK_CI_TOOLKIT_PROBE_URL="file://$tmp_dir/no-such-probe-tree" \
+  bash "$guard" --root "$reachable" 2>&1)" || status=$?
+(( status == 0 )) || {
+  printf 'FAIL: an unreachable probe failed the build:\n%s\n' "$probe_out" >&2
+  exit 1
+}
+printf '%s\n' "$probe_out" | grep -qF -- 'skipped the reachability probe' || {
+  printf 'FAIL: an unreachable probe did not say it skipped:\n%s\n' "$probe_out" >&2
+  exit 1
+}
+printf '%s\n' "$on_main" > "$probe_refs"
+
 hook_consumer="$tmp_dir/hook-consumer"
 build_consumer "$hook_consumer"
 git -C "$hook_consumer" init --quiet
@@ -206,4 +264,4 @@ printf '%s\n' "$output" | grep -qF 'resolver fallback differs' || {
   exit 1
 }
 
-printf 'ok: verify_toolkit_pin covers the GitLab includes, every GitHub toolkit ref and settings-level overrides\n'
+printf 'ok: verify_toolkit_pin covers the GitLab includes, every GitHub toolkit ref, settings-level overrides and pin reachability\n'
