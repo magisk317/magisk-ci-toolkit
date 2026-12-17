@@ -4,10 +4,29 @@ set -euo pipefail
 
 repo=$(git rev-parse --show-toplevel)
 policy="$repo/ci/commit-identity"
+expected_name=""
+expected_email=""
 if [ -f "$policy" ]; then
   expected_name=$(sed -n 's/^name=//p' "$policy" | head -n 1)
   expected_email=$(sed -n 's/^email=//p' "$policy" | head -n 1)
+  [ -n "$expected_name" ] && [ -n "$expected_email" ] || {
+    echo "pre-commit: incomplete identity policy in $policy" >&2
+    exit 1
+  }
 else
+  # No per-repo policy: derive the expectation from the remote, NOT from recent
+  # history. A majority-of-last-20 baseline entrenches drift: a run of commits
+  # made under a wrong identity (the Magisk317-cased and noreply-email commits
+  # this fleet actually has) would silently become the gate's own expectation.
+  # See the managed-repo commit-identity contract ("Hook enforcement").
+  case "$(git -C "$repo" remote get-url origin 2>/dev/null || true)" in
+    *gitlab.com[:/]*magisk3171*)
+      expected_name="magisk317"
+      expected_email="code@mail.usdt.edu.kg"
+      ;;
+  esac
+fi
+if [ -z "$expected_name" ]; then
   # NOTE: the `|| true` must stay OUTSIDE the command substitution. Placed
   # inside the pipeline (`git ... || true | awk`) it short-circuits on success
   # and awk never runs, so baseline becomes the raw multi-line log and every
@@ -22,10 +41,6 @@ else
   expected_name=${baseline%%$'\t'*}
   expected_email=${baseline#*$'\t'}
 fi
-[ -n "$expected_name" ] && [ -n "$expected_email" ] || {
-  echo "pre-commit: incomplete identity policy in $policy" >&2
-  exit 1
-}
 parse_identity() {
   local ident="$1"
   local name="${ident%% <*}"
