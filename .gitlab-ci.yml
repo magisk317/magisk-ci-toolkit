@@ -63,7 +63,7 @@ shell:test:
   # All utilities (bash, curl, jq, git, python3, openssl, shellcheck) are pre-baked
   # into .magisk_utility_base. No runtime apk add is required.
   script:
-    - bash ci/check_shell_syntax.sh ci/*.sh ci/git_hooks/*.sh ci/tests/*.sh docker/ci/*.sh codegen/*.sh codegen/tests/*.sh gradle/*.sh gradle/tests/*.sh release/*.sh release/tests/*.sh
+    - bash ci/check_shell_syntax.sh ci/*.sh ci/git_hooks/*.sh ci/tests/*.sh docker/ci/*.sh codegen/*.sh codegen/tests/*.sh gradle/*.sh gradle/tests/*.sh release/*.sh release/tests/*.sh scripts/ci/*.sh
     - >-
       shellcheck -x
       ci/check_shell_syntax.sh
@@ -117,6 +117,7 @@ shell:test:
       release/tests/test_release_tag.sh
       release/tests/test_check_release_guard.sh
       ci/tests/test_trusted_projects.sh
+      scripts/ci/test_android_sdk_channel_isolation.sh
     - bash ci/tests/test_check_build_warnings.sh
     - bash ci/tests/test_check_shell_syntax.sh
     - bash ci/tests/test_verify_mirror_targets.sh
@@ -153,6 +154,7 @@ shell:test:
     - bash ci/tests/test_cross_repo_twin_files.sh
     - bash ci/tests/test_verify_toolkit_pin.sh
     - bash ci/tests/test_github_release_template.sh
+    - bash scripts/ci/test_android_sdk_channel_isolation.sh
 
 # Redundancy mirror of this repository to GitHub.
 sync:github:
