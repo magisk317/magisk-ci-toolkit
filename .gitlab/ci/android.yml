@@ -35,8 +35,22 @@
   resource_group: ${MAGISK_GRADLE_RESOURCE_GROUP:-android-gradle-build}
   variables:
     GET_SOURCES_ATTEMPTS: "3"
+    # Fallback Android SDK root, for runners that do not provide a persistent one.
+    # before_script re-derives ANDROID_HOME / ANDROID_SDK_ROOT per channel from the
+    # root actually in effect (magisk_android_sdk_root_for): on these runners the
+    # pre_build_script of the gitlab-runner config re-points ANDROID_HOME at a
+    # bind-mounted, cross-project SDK directory, so channel roots are created under
+    # whatever path is live here -- never at a path guessed from this default.
     ANDROID_HOME: "$CI_PROJECT_DIR/.android-sdk"
     ANDROID_SDK_ROOT: "$CI_PROJECT_DIR/.android-sdk"
+    # Platform package used when a project asks for a bare preview codename (DEV):
+    # Google publishes no platforms;android-DEV package id, only concrete previews
+    # such as platforms;android-38.0-beta2. A consumer that pins a concrete preview
+    # keeps overriding MAGISK_ANDROID_COMPILE_SDK_PACKAGE at job level and always
+    # wins over this default. Nothing in this template matches on this value's
+    # spelling -- platform identity is resolved from source.properties, so a
+    # beta1 -> beta2 handover needs no edit here.
+    MAGISK_ANDROID_PREVIEW_PACKAGE: "platforms;android-38.0-beta2"
     GRADLE_USER_HOME: "$CI_PROJECT_DIR/.gradle"
     GRADLE_OPTS: "-Dorg.gradle.warning.mode=all -Dorg.gradle.workers.max=2"
     MAGISK_CI_TOOLKIT_DIR: "$CI_PROJECT_DIR/.magisk-ci-toolkit"
@@ -58,6 +72,469 @@
       : "${MAGISK_ANDROID_SDK_PACKAGES:=platform-tools}"
       : "${MAGISK_CI_TOOLKIT_REF:?MAGISK_CI_TOOLKIT_REF must be a full 40-character toolkit SHA}"
       [[ "$MAGISK_CI_TOOLKIT_REF" =~ ^[0-9a-fA-F]{40}$ ]] || { echo "MAGISK_CI_TOOLKIT_REF must be a full 40-character SHA" >&2; exit 1; }
+
+      # Resolve the requested compileSdk before any SDK path is used: the answer
+      # now picks the SDK root itself (see magisk_android_sdk_root_for below), so it
+      # has to exist before mkdir -p "$ANDROID_HOME". Falls back to the consumer's
+      # shared catalog, exactly as before.
+      compile_sdk="$MAGISK_ANDROID_COMPILE_SDK"
+      if [ -z "$compile_sdk" ] && [ -f gradle/libs.versions.toml ]; then
+        compile_sdk="$(sed -n 's/^compileSdk[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' gradle/libs.versions.toml | head -n 1)"
+      fi
+      compile_sdk="${compile_sdk#android-}"
+
+      # >>> magisk-android-sdk-identity:start
+      # Platform identity contract for the android anchor. This region is the only
+      # place that decides which platforms/<dir> answers a compileSdk request, and
+      # scripts/ci/test_android_sdk_channel_isolation.sh extracts it mechanically
+      # (between these two markers) and drives it through DEV -> 37.2 -> DEV on a
+      # copied SDK root. Fix the rule here; never re-type it into a test or a
+      # consumer job.
+      #
+      # The failure this closes: a preview bundle installs as
+      # platforms/android-<version> (38.0-betaN) while reporting
+      # AndroidVersion.ApiLevel of the stable release it previews (37.2) plus
+      # AndroidVersion.CodeName=DEV. The template used to bridge that with
+      # `ln -s <preview> android-DEV`, and both channels shared one ANDROID_HOME,
+      # so a stable job told to "drop the preview that could shadow me" matched
+      # android-DEV *through the symlink* (ApiLevel 37.2 == request) and rm -rf'd
+      # the preview channel's only platform; the presence check deleted what the
+      # DEV channel itself needed for the same reason. Whichever channel ran second
+      # destroyed the first one's SDK, and both looked fine in isolation.
+      #
+      # The rule: one platform, one name -- the name this job's Gradle request
+      # spells -- matched only on what source.properties says a platform *is*
+      # (AndroidVersion.CodeName / ApiLevel and the directory's own name), never on
+      # a beta-version literal, so a beta1 -> beta2 handover while consumer
+      # repositories still pass the older package id keeps working.
+
+      magisk_android_is_preview_request() {
+        # Both shapes the fleet uses for a preview request: a bare codename
+        # (DEV, from the shared catalog or MAGISK_ANDROID_COMPILE_SDK) and a beta
+        # version (38.0-betaN, as pinned by HyperFusion / serialbridge).
+        local request="${1:-}"
+        [ -n "$request" ] || return 1
+        case "$request" in
+          *beta*|*Beta*|*BETA*|*canary*|*Canary*|*CANARY*|*preview*|*Preview*|*PREVIEW*)
+            return 0
+            ;;
+        esac
+        # Anything that is not digits-and-dots names a codename, not a release.
+        case "$request" in
+          *[!0-9.]*) return 0 ;;
+        esac
+        return 1
+      }
+
+      magisk_android_is_codename_request() {
+        # A bare codename has no package id the template could derive -- there is
+        # no platforms;android-DEV -- so only these requests fall back to
+        # MAGISK_ANDROID_PREVIEW_PACKAGE. A version-shaped request already spells
+        # its own package id and must never be answered with a different beta.
+        local request="${1:-}"
+        [ -n "$request" ] || return 1
+        case "$request" in
+          *[!A-Za-z0-9_]*) return 1 ;;
+        esac
+        case "$request" in
+          [0-9]*) return 1 ;;
+        esac
+        return 0
+      }
+
+      magisk_android_platform_metadata() {
+        # Prints "<codename>\t<apiLevel>\t<directory name>" for a platform
+        # directory, or fails when it is not a platform. Callers must reject
+        # symlinks themselves: reading through an alias is how one name was made to
+        # look like another platform's identity.
+        local dir="${1%/}"
+        local props="$dir/source.properties"
+        [ -f "$props" ] || return 1
+        local codename api_level
+        codename="$(sed -n 's/^AndroidVersion\.CodeName=//p' "$props" | head -n 1 | tr -d '\r')"
+        api_level="$(sed -n 's/^AndroidVersion\.ApiLevel=//p' "$props" | head -n 1 | tr -d '\r')"
+        printf '%s\t%s\t%s\n' "$codename" "$api_level" "$(basename "$dir")"
+      }
+
+      magisk_android_platform_matches_request() {
+        # The platform answering a request is the one Gradle will open by name, or
+        # -- for a bare-codename request -- the one whose AndroidVersion.CodeName
+        # *is* that codename. Version numbers of the preview are deliberately not
+        # compared: they are the part that changes every beta.
+        local dir="${1%/}" request="$2"
+        local metadata codename
+        metadata="$(magisk_android_platform_metadata "$dir")" || return 1
+        codename="${metadata%%$'\t'*}"
+        [ "${metadata##*$'\t'}" = "android-$request" ] && return 0
+        [ -n "$codename" ] || return 1
+        magisk_android_is_codename_request "$request" || return 1
+        [ "$(printf '%s' "$codename" | LC_ALL=C tr '[:lower:]' '[:upper:]')" \
+          = "$(printf '%s' "$request" | LC_ALL=C tr '[:lower:]' '[:upper:]')" ]
+      }
+
+      magisk_android_platform_is_expected() {
+        # Is the platform sitting at this path the one the request names? A
+        # codename-bearing directory answering a stable request is exactly the
+        # accident that stamped android:testOnly into store artifacts; a stable
+        # directory can never answer a preview request.
+        local dir="${1%/}" request="$2"
+        local metadata codename
+        metadata="$(magisk_android_platform_metadata "$dir")" || return 1
+        codename="${metadata%%$'\t'*}"
+        if magisk_android_is_preview_request "$request"; then
+          [ -n "$codename" ] || return 1
+          magisk_android_platform_matches_request "$dir" "$request"
+          return $?
+        fi
+        [ -z "$codename" ]
+      }
+
+      magisk_android_platform_request_satisfied() {
+        # Presence predicate for the install decision, and it only decides: an
+        # earlier revision also rm -rf'd from here, which is how a platform this job
+        # needed vanished while looking "not installed". Identity-based, so a preview
+        # already renamed onto the job's own name counts as installed (installing it
+        # again would put a second name for one platform back on disk -- the state
+        # that let the channels delete each other), and a preview squatting on a
+        # stable directory name does not.
+        # $1 = resolved compileSdk (may be empty), $2 = platform package id.
+        local request="$1" package="$2"
+        local identity="$request"
+        if [ -z "$identity" ]; then
+          identity="${package#platforms;}"
+          identity="${identity#platforms/}"
+        fi
+        identity="${identity#android-}"
+        [ -n "$identity" ] || return 1
+        case "$identity" in
+          *[!A-Za-z0-9._-]*) return 1 ;;
+        esac
+        local dir="$ANDROID_HOME/platforms/android-$identity"
+        if [ ! -d "$dir" ] || [ -L "$dir" ]; then
+          return 1
+        fi
+        if [ ! -f "$dir/source.properties" ] && [ ! -f "$dir/package.xml" ]; then
+          return 1
+        fi
+        magisk_android_platform_is_expected "$dir" "$identity"
+      }
+
+      magisk_android_remove_platform() {
+        # $1 must be a direct android-<something> entry of $ANDROID_HOME/platforms.
+        # A symlink is unlinked, never followed: `rm -rf alias/` dereferences and
+        # deletes the real platform's contents instead of the alias.
+        local path="$1"
+        local platforms_dir="$ANDROID_HOME/platforms"
+        case "$path" in
+          "$platforms_dir"/android-?*) : ;;
+          *)
+            echo "refusing to touch a non-platform path: $path" >&2
+            return 1
+            ;;
+        esac
+        if [ -L "$path" ]; then
+          rm -f -- "$path"
+        else
+          rm -rf -- "$path"
+        fi
+      }
+
+      magisk_android_rewrite_platform_package_id() {
+        # package.xml still names the sdkmanager package the bundle arrived as, and
+        # sdklib (which AGP uses to list installed packages) reads that id, not the
+        # directory path, so a renamed platform has to declare the name its jobs ask
+        # for. Only the id is rewritten: ApiLevel, CodeName and ExtensionLevel stay
+        # exactly as Google shipped them, because that is the identity Gradle reads.
+        local dir="$1" request="$2"
+        case "$request" in
+          *[!A-Za-z0-9._-]*)
+            echo "refusing to rewrite platform metadata for compileSdk '$request'" >&2
+            return 1
+            ;;
+        esac
+        local metadata_file="$dir/package.xml"
+        [ -f "$metadata_file" ] || return 0
+        sed -i -e "s#platforms;android-[A-Za-z0-9._-]*#platforms;android-${request}#g" "$metadata_file"
+      }
+
+      magisk_android_purge_shadowing_platforms() {
+        # Stable channel. ApiLevel is deliberately not consulted: platforms;android-37.2,
+        # platforms;android-38.0-beta1 and platforms;android-38.0-beta2 all report
+        # AndroidVersion.ApiLevel=37.2, so keying a platform on its ApiLevel always picks
+        # the wrong one. AndroidVersion.CodeName does tell the channels apart -- a stable
+        # request needs a platform that carries none -- so in a stable channel root every
+        # codename-bearing platform is a preview, and a preview is exactly the directory a
+        # stable request can silently resolve into. Those go; everything else stays put.
+        # A broad `rm -rf platforms/android-DEV` is how the preview channel lost the
+        # platform it had just installed, which is why this pass is confined to the calling
+        # job's own channel root (see magisk_android_sdk_root_for).
+        local request="$1"
+        local platforms_dir="$ANDROID_HOME/platforms"
+        local wanted_name="android-$request"
+        local candidate metadata codename label
+        for candidate in "$platforms_dir"/android-*/; do
+          candidate="${candidate%/}"
+          [ -e "$candidate" ] || [ -L "$candidate" ] || continue
+          if [ -L "$candidate" ]; then
+            # Alias debris from the old symlink scheme. Unlink the alias; a real
+            # platform it pointed at is judged on its own metadata.
+            label="$(basename "$candidate")"
+            if [ "$label" != "$wanted_name" ]; then
+              echo "Unlinking legacy platform alias $label in a stable channel root"
+              rm -f -- "$candidate"
+            fi
+            continue
+          fi
+          metadata="$(magisk_android_platform_metadata "$candidate")" || continue
+          codename="${metadata%%$'\t'*}"
+          [ -n "$codename" ] || continue
+          label="${metadata##*$'\t'}"
+          echo "Removing preview platform $label (codename=$codename) so the stable request $request cannot resolve into it"
+          magisk_android_remove_platform "$candidate"
+        done
+      }
+
+      magisk_android_purge_superseded_previews() {
+        # Preview channel, once the wanted identity is in place. Every *other*
+        # preview directory in this root is a stale beta of the same request, or an
+        # alias left by the old scheme, and either one can later masquerade as a
+        # stable platform -- so they go. This runs only inside the preview channel's
+        # own SDK root, and never through a symlink.
+        local request="$1" keep="$2"
+        local platforms_dir="$ANDROID_HOME/platforms"
+        local keep_codename candidate metadata codename label
+        keep_codename="$(magisk_android_platform_metadata "$keep" | head -n 1 | cut -f1)"
+        for candidate in "$platforms_dir"/android-*/; do
+          candidate="${candidate%/}"
+          [ -e "$candidate" ] || [ -L "$candidate" ] || continue
+          [ "$candidate" = "$keep" ] && continue
+          if [ -L "$candidate" ]; then
+            echo "Unlinking superseded platform alias $(basename "$candidate")"
+            rm -f -- "$candidate"
+            continue
+          fi
+          metadata="$(magisk_android_platform_metadata "$candidate")" || continue
+          codename="${metadata%%$'\t'*}"
+          label="${metadata##*$'\t'}"
+          case "$label" in
+            *beta*|*Beta*|*BETA*|*canary*|*Canary*|*CANARY*|*preview*|*Preview*|*PREVIEW*)
+              echo "Removing superseded preview platform $label (codename=${codename:-<none>})"
+              magisk_android_remove_platform "$candidate"
+              continue
+              ;;
+          esac
+          if [ -n "$codename" ] && [ -n "$keep_codename" ] && [ "$codename" = "$keep_codename" ]; then
+            echo "Removing duplicate preview platform $label (same codename $codename, second name)"
+            magisk_android_remove_platform "$candidate"
+          fi
+        done
+      }
+
+      magisk_android_print_platform_layout() {
+        # Every fail-closed exit prints what is actually on disk; these failures
+        # used to be argued about from a single-line message.
+        local platforms_dir="$1"
+        echo "--- platform layout under $platforms_dir ---" >&2
+        ls -l "$platforms_dir" >&2 || true
+        local candidate metadata
+        for candidate in "$platforms_dir"/*/; do
+          candidate="${candidate%/}"
+          [ -e "$candidate" ] || continue
+          metadata="$(magisk_android_platform_metadata "$candidate" | tr '\t' ' ')" || true
+          echo "  $(basename "$candidate") ${metadata:-<no platform metadata>}" >&2
+        done
+        echo "---" >&2
+      }
+
+      magisk_android_converge_platform_identity() {
+        # One platform, one name: the name this job's compileSdk spells. Call with
+        # "optional" before the install decision (adopt whatever is already on disk
+        # so the presence check recognises it; absence is fine) and "required" after
+        # it (a preview request whose platform is still missing is a hard error --
+        # silently falling back to stable metadata is the testOnly bug).
+        #
+        # A preview is RENAMED onto the requested name, never symlinked: a second
+        # name for one platform is what let the stable channel's shadow purge see
+        # the preview channel's own android-DEV as a rival and delete it.
+        local request="${1:-}" stage="${2:-optional}"
+        local platforms_dir="$ANDROID_HOME/platforms"
+        [ -n "$request" ] || return 0
+        # Callers hand in the compileSdk with any "android-" prefix already stripped
+        # (before_script strips it once). Accept the prefixed spelling too, so this
+        # region can never look for a doubled name like android-android-DEV.
+        request="${request#android-}"
+        [ -n "$request" ] || return 0
+        case "$request" in
+          *[!A-Za-z0-9._-]*)
+            echo "compileSdk '$request' is not a usable platform name." >&2
+            return 1
+            ;;
+        esac
+        if [ ! -d "$platforms_dir" ]; then
+          if [ "$stage" = required ] && magisk_android_is_preview_request "$request"; then
+            echo "compileSdk '$request' needs $platforms_dir/android-$request and the SDK root has no platforms directory." >&2
+            return 1
+          fi
+          return 0
+        fi
+        if ! magisk_android_is_preview_request "$request"; then
+          magisk_android_purge_shadowing_platforms "$request"
+          return 0
+        fi
+        local wanted="$platforms_dir/android-$request"
+        if [ -L "$wanted" ]; then
+          echo "Unlinking legacy preview alias android-$request: a symlink is an alias, not a platform identity"
+          rm -f -- "$wanted"
+        fi
+        local source_dir="" candidate metadata
+        if [ -d "$wanted" ]; then
+          source_dir="$wanted"
+        else
+          for candidate in "$platforms_dir"/android-*/; do
+            candidate="${candidate%/}"
+            [ -e "$candidate" ] || continue
+            if [ -L "$candidate" ]; then
+              continue
+            fi
+            if magisk_android_platform_matches_request "$candidate" "$request"; then
+              source_dir="$candidate"
+            fi
+          done
+        fi
+        if [ -z "$source_dir" ]; then
+          if [ "$stage" = required ]; then
+            echo "No platform under $platforms_dir carries the requested preview identity 'android-$request' (a bare codename matches on AndroidVersion.CodeName, a version-shaped request on its own package name)." >&2
+            magisk_android_print_platform_layout "$platforms_dir"
+            return 1
+          fi
+          return 0
+        fi
+        if [ "$source_dir" != "$wanted" ]; then
+          echo "Renaming $(basename "$source_dir") -> android-$request: single identity for compileSdk '$request' (no alias, no second name)"
+          if ! mv -- "$source_dir" "$wanted"; then
+            # Two jobs that pin the same (compileSdk, package) share one channel root
+            # and may converge at the same moment. If the rename lost that race but the
+            # identity is now in place, the other job did this job's work: use it.
+            if [ -d "$wanted" ] && [ ! -e "$source_dir" ]; then
+              echo "Another job already converged platforms/android-$request in this channel root; continuing on it"
+            else
+              echo "Failed to rename $(basename "$source_dir") to android-$request." >&2
+              magisk_android_print_platform_layout "$platforms_dir"
+              return 1
+            fi
+          else
+            if ! magisk_android_rewrite_platform_package_id "$wanted" "$request"; then
+              magisk_android_print_platform_layout "$platforms_dir"
+              return 1
+            fi
+          fi
+        fi
+        magisk_android_purge_superseded_previews "$request" "$wanted"
+        if ! metadata="$(magisk_android_platform_metadata "$wanted")"; then
+          echo "android-$request has no readable AndroidVersion metadata after convergence." >&2
+          magisk_android_print_platform_layout "$platforms_dir"
+          return 1
+        fi
+        local codename="${metadata%%$'\t'*}"
+        local rest="${metadata#*$'\t'}"
+        local api_level="${rest%%$'\t'*}"
+        if magisk_android_is_codename_request "$request"; then
+          local expected_codename
+          expected_codename="$(printf '%s' "$request" | LC_ALL=C tr '[:lower:]' '[:upper:]')"
+          if [ "$(printf '%s' "$codename" | LC_ALL=C tr '[:lower:]' '[:upper:]')" != "$expected_codename" ]; then
+            echo "android-$request reports AndroidVersion.CodeName='$codename', expected '$expected_codename': the platform on disk is not the preview this job asked for." >&2
+            magisk_android_print_platform_layout "$platforms_dir"
+            return 1
+          fi
+        elif [ -z "$codename" ]; then
+          echo "android-$request carries no AndroidVersion.CodeName, so it is a stable platform and cannot answer the preview request '$request'." >&2
+          magisk_android_print_platform_layout "$platforms_dir"
+          return 1
+        fi
+        echo "compileSdk '$request' resolved to platforms/android-$request (ApiLevel=$api_level, CodeName=${codename:-<none>})."
+      }
+
+      magisk_android_channel_name() {
+        # Directory name of the SDK channel a (compileSdk, platform package) pair owns.
+        # Both halves belong in the name: two jobs sharing one channel root must want the
+        # *same* platform directory name, or every run renames the other's platform back.
+        # Keying on the package as well means a fleet mid-handover from one beta to the
+        # next gets one root per pin instead of a single root both fight over -- and no
+        # version literal appears here, because both halves come from the consumer's own
+        # variables.
+        local request="$1" package="${2:-}" label=""
+        case "$package" in
+          "platforms;"*) label="${package#platforms;}" ;;
+          "platforms/"*) label="${package#platforms/}" ;;
+        esac
+        label="${label#android-}"
+        local name="$request"
+        if [ -n "$label" ] && [ "$label" != "$request" ]; then
+          name="$request+$label"
+        fi
+        # No trailing newline: tr would turn it into another "-".
+        printf '%s' "$name" | LC_ALL=C tr -c 'A-Za-z0-9._-' '-'
+      }
+
+      magisk_android_sdk_root_for() {
+        # Physically separate SDK root per channel, taken from the root that is actually
+        # in effect. That base is not a path this template guesses: the runners'
+        # pre_build_script re-points ANDROID_HOME at a persistent SDK directory that is
+        # bind-mounted into the container and shared by every project on the runner, so
+        # channel roots hang off whatever ANDROID_HOME holds here. Staying under the same
+        # base keeps the warm cache -- a runner pays for a channel once, for all projects
+        # -- while making cross-channel and cross-pin deletion structurally impossible:
+        # each job only sees, installs and purges platforms inside its own channel root,
+        # so no lock is needed between jobs and the legacy shared platforms/ directory is
+        # left alone entirely.
+        # $1 = compileSdk, $2 = the platform package it will request (may be empty),
+        # $3 = base SDK root in effect.
+        local request="${1:-}" package="${2:-}" base="$3"
+        if [ -z "$request" ]; then
+          printf '%s\n' "$base"
+          return 0
+        fi
+        local name
+        name="$(magisk_android_channel_name "$request" "$package")"
+        case "$name" in
+          ''|.|..|*[!A-Za-z0-9._-]*)
+            # Unusable as a path segment: stay on the base root rather than write
+            # somewhere nobody will find again.
+            printf '%s\n' "$base"
+            ;;
+          *) printf '%s/channels/%s\n' "$base" "$name" ;;
+        esac
+      }
+      # <<< magisk-android-sdk-identity:end
+
+      # The platform package this job will request, resolved before the SDK root is
+      # computed because the root is keyed on it. The consumer catalog uses DEV for
+      # preview-channel quality jobs, while stable Play jobs pin
+      # MAGISK_ANDROID_COMPILE_SDK to a release. A bare codename has no package id of its
+      # own, so it gets the preview package default -- but only when the job did not name
+      # a package itself: a job-level MAGISK_ANDROID_COMPILE_SDK_PACKAGE always wins,
+      # because during a beta handover the consumer's pin and this default disagree by
+      # design, and the pin is the authority on which preview to build against.
+      if [ -z "$MAGISK_ANDROID_COMPILE_SDK_PACKAGE" ] && magisk_android_is_codename_request "$compile_sdk"; then
+        MAGISK_ANDROID_COMPILE_SDK_PACKAGE="$MAGISK_ANDROID_PREVIEW_PACKAGE"
+        echo "compileSdk '$compile_sdk' has no platform package of its own; requesting $MAGISK_ANDROID_COMPILE_SDK_PACKAGE"
+      fi
+
+      # Channel isolation, physically: the SDK root follows the channel. The base is the
+      # root in effect at this point (the runner's pre_build_script may already have
+      # re-pointed it at a persistent, bind-mounted SDK; this template's default is only
+      # the fallback). Exported before anything touches $ANDROID_HOME, and in the same
+      # shell as every later before_script / script step of this job, so the front-end
+      # bootstrap, the platform install, validate_host_tools.sh, the sourced
+      # install_arm_android_tools.sh and Gradle's own ANDROID_HOME all see one root.
+      magisk_android_sdk_base="${ANDROID_HOME:-$CI_PROJECT_DIR/.android-sdk}"
+      magisk_android_sdk_root="$(magisk_android_sdk_root_for "$compile_sdk" "$MAGISK_ANDROID_COMPILE_SDK_PACKAGE" "$magisk_android_sdk_base")"
+      if [ "$magisk_android_sdk_root" != "$magisk_android_sdk_base" ]; then
+        echo "SDK channel root: compileSdk '$compile_sdk' package '${MAGISK_ANDROID_COMPILE_SDK_PACKAGE:-<unset>}' uses $magisk_android_sdk_root (base $magisk_android_sdk_base keeps serving the other channels)"
+      fi
+      export ANDROID_HOME="$magisk_android_sdk_root"
+      export ANDROID_SDK_ROOT="$magisk_android_sdk_root"
+
       # Front-end policy: prefer the standalone Android CLI (android sdk ...),
       # which Google ships per architecture at
       #   https://dl.google.com/android/cli/latest/<os>_<arch>/android
@@ -167,18 +644,9 @@
 
       export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$PATH"
 
-      compile_sdk="$MAGISK_ANDROID_COMPILE_SDK"
-      if [ -z "$compile_sdk" ] && [ -f gradle/libs.versions.toml ]; then
-        compile_sdk="$(sed -n 's/^compileSdk[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' gradle/libs.versions.toml | head -n 1)"
-      fi
-      compile_sdk="${compile_sdk#android-}"
-      # The consumer catalog uses DEV for preview-channel quality jobs, while
-      # stable Play jobs override MAGISK_ANDROID_COMPILE_SDK to 37.2. Resolve
-      # the package from the final compileSdk value so quality jobs do not
-      # accidentally request stable SDK metadata for a preview build.
-      if [ "$compile_sdk" = "DEV" ]; then
-        MAGISK_ANDROID_COMPILE_SDK_PACKAGE="platforms;android-38.0-beta1"
-      fi
+      # compile_sdk and MAGISK_ANDROID_COMPILE_SDK_PACKAGE were both resolved above,
+      # before the SDK root was picked, from the final compileSdk value -- so a
+      # preview job can never request stable SDK metadata for a preview build.
 
       normalize_android_platform_alias() {
         if [ -z "$compile_sdk" ]; then
@@ -223,32 +691,15 @@
       echo "compile-sdk env: MAGISK_ANDROID_COMPILE_SDK=${MAGISK_ANDROID_COMPILE_SDK:-<unset>} ORG_GRADLE_PROJECT_compileSdk=${ORG_GRADLE_PROJECT_compileSdk:-<unset>} ANDROID_HOME=$ANDROID_HOME"
       ls -l "$ANDROID_HOME"/platforms/*/package.xml 2>/dev/null || echo "no package.xml under $ANDROID_HOME/platforms"
 
-      # A preview platform can shadow the stable one it shares an ApiLevel with:
-      # android-38.0-beta1 reports AndroidVersion.ApiLevel=37.2, so AGP may resolve a
-      # stable compileSdk request to the preview directory and stamp android:testOnly
-      # into the artifact. When the job asked for a stable platform, drop the competing
-      # preview directory first so the fallback cannot happen here.
-      if [ -d "$ANDROID_HOME/platforms" ] && [ -n "${MAGISK_ANDROID_COMPILE_SDK:-}" ]; then
-        case "$MAGISK_ANDROID_COMPILE_SDK" in
-          *-beta*|*-canary*|*preview*) : ;;
-          *)
-            requested_api="$MAGISK_ANDROID_COMPILE_SDK"
-            for candidate_dir in "$ANDROID_HOME"/platforms/*/; do
-              candidate_props="${candidate_dir}source.properties"
-              [ -f "$candidate_props" ] || continue
-              candidate_codename="$(sed -n 's/^AndroidVersion\.CodeName=//p' "$candidate_props" | tr -d '\r')"
-              candidate_api="$(sed -n 's/^AndroidVersion\.ApiLevel=//p' "$candidate_props" | tr -d '\r')"
-              [ -n "$candidate_codename" ] || continue
-              case "$requested_api" in
-                "$candidate_api"|"${candidate_api%%.*}")
-                  echo "Removing preview platform $(basename "$candidate_dir") (codename=$candidate_codename, api=$candidate_api) so the stable request cannot fall back to it"
-                  rm -rf "$candidate_dir"
-                  ;;
-              esac
-            done
-            ;;
-        esac
-      fi
+      # Identity convergence, pass 1 (before the install decision). A preview
+      # platform shares the ApiLevel of the stable release it previews, so AGP can
+      # resolve a stable compileSdk request into the preview directory and stamp
+      # android:testOnly into the artifact; for a stable request the competing preview
+      # has to go first. For a preview request this pass adopts a preview that is
+      # already on disk under its sdkmanager name, so the presence check below
+      # recognises it instead of installing a second name for one platform. The
+      # match is made on platform metadata, never on a beta version literal.
+      magisk_android_converge_platform_identity "$compile_sdk" optional || exit 1
       ls -l "$ANDROID_HOME"/platforms/*/android.jar 2>/dev/null || echo "no android.jar under $ANDROID_HOME/platforms"
       for props_file in "$CI_PROJECT_DIR/gradle.properties" "$HOME/.gradle/gradle.properties"; do
         if [ -f "$props_file" ] && grep -qi 'compilesdk' "$props_file"; then
@@ -271,29 +722,22 @@
             "ndk;"*) local_dir="$ANDROID_HOME/ndk/${1#ndk;}" ;;
             *) return 1 ;;
           esac
-          [ -d "$local_dir" ] || return 1
-          [ -f "$local_dir/source.properties" ] || [ -f "$local_dir/package.xml" ] || return 1
-          # Presence is not enough for platforms. The preview bundle reports
-          # AndroidVersion.ApiLevel=37.2 exactly like the stable one, so an image
-          # that unpacked android-38.0-beta1 into platforms/android-37.2 passes a
-          # naive directory check, AGP then silently compiles against the preview
-          # platform, and the artifact comes out with android:testOnly — which the
-          # store rejects. Treat a codename-bearing platform as not installed for
-          # any request that did not itself ask for a preview.
           case "$1" in
-            *-beta*|*-beta[0-9]*|*-canary*|*preview*) : ;;
             "platforms/"*|"platforms;"*)
-              platform_props="$local_dir/source.properties"
-              if [ -f "$platform_props" ]; then
-                platform_codename="$(sed -n 's/^AndroidVersion\.CodeName=//p' "$platform_props" | tr -d '\r')"
-                if [ -n "$platform_codename" ]; then
-                  echo "SDK platform $local_dir carries preview codename '$platform_codename'; treating as missing" >&2
-                  rm -rf "$local_dir"
-                  return 1
-                fi
-              fi
+              # A platform is present only when the directory answering the request
+              # carries the identity the request names: an unpacked preview reports
+              # AndroidVersion.ApiLevel exactly like the stable release it previews,
+              # so a directory-name check alone let AGP compile against preview
+              # metadata and ship android:testOnly. Asking for a bare codename (DEV)
+              # is a preview request, so its renamed platform counts; this predicate
+              # never deletes anything -- removal belongs to the converge pass, which
+              # runs once and logs why.
+              magisk_android_platform_request_satisfied "$compile_sdk" "$1"
+              return $?
               ;;
           esac
+          [ -d "$local_dir" ] || return 1
+          [ -f "$local_dir/source.properties" ] || [ -f "$local_dir/package.xml" ] || return 1
         }
 
         # sdkmanager takes semicolon-separated package ids (platforms;android-37.2);
@@ -424,21 +868,18 @@
 
       normalize_android_platform_alias
 
-      # Preview builds use the codename DEV in Gradle, while sdkmanager installs
-      # the concrete preview package as android-38.0-beta1. Keep an explicit
-      # android-DEV alias so AGP resolves the same preview after a clean runner
-      # install; never depend on a stale persistent SDK directory.
-      if [ "$compile_sdk" = "DEV" ]; then
-        preview_dir="$ANDROID_HOME/platforms/android-38.0-beta1"
-        preview_alias="$ANDROID_HOME/platforms/android-DEV"
-        if [ -d "$preview_dir" ]; then
-          rm -rf "$preview_alias"
-          ln -s "android-38.0-beta1" "$preview_alias"
-          echo "Linked preview platform android-DEV -> android-38.0-beta1"
-        fi
-      else
-        rm -rf "$ANDROID_HOME/platforms/android-DEV"
-      fi
+      # Identity convergence, pass 2 (after any install). The preview bundle lands as
+      # platforms/android-<version>; rename it onto the identity this job's Gradle
+      # request uses -- a bare codename such as DEV becomes platforms/android-DEV,
+      # which is also the package name sdklib looks for -- drop the previews it
+      # supersedes, and fail closed when the directory Gradle will open does not
+      # carry that identity. The old `ln -s <preview> android-DEV` is gone on
+      # purpose: two names for one platform is what let the stable channel's shadow
+      # purge follow the symlink and delete the preview channel's only platform, and
+      # the old unconditional `rm -rf platforms/android-DEV` in the stable branch let
+      # a release job destroy what a preview job had just prepared. Both channels now
+      # live in their own SDK root as well.
+      magisk_android_converge_platform_identity "$compile_sdk" required || exit 1
 
       # toolkit-checkout-contract:start
       if [ ! -d "$MAGISK_CI_TOOLKIT_DIR/.git" ]; then
