@@ -15,8 +15,18 @@
 #     between the two magisk-android-sdk-identity markers) and sourced from there.
 #     Re-typing it here would let this test stay green while production stayed
 #     broken -- the exact failure mode the bug above came out of.
+#   * The test is self-sufficient: the fixture platforms it stages channel roots
+#     from are synthesized under the throwaway root, to the exact metadata
+#     contract the region under test parses (AndroidVersion.CodeName / ApiLevel
+#     from source.properties in magisk_android_platform_metadata, the
+#     platforms;android-<id> token in package.xml from
+#     magisk_android_rewrite_platform_package_id). Staging them out of a host SDK
+#     used to be the default, which made "this runner happens to have
+#     android-38.0-beta2 installed" a test precondition: one commit went green
+#     and the next went red on nothing but the runner's SDK contents.
+#     MAGISK_TEST_SDK_PLATFORMS_DIR remains only as an optional override.
 #   * ANDROID_HOME is pinned inside this throwaway tree before anything reads it,
-#     every production call that dereferences it re-asserts the pin, and the real
+#     every production call that dereferences it re-asserts the pin, and the
 #     fixture SDK is snapshotted and re-checked at the end. An earlier revision of
 #     this test inherited the build machine's ANDROID_HOME=/opt/android-sdk (the
 #     runner's persistent, bind-mounted SDK) and renamed/deleted platforms in it.
@@ -27,7 +37,13 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 android_yml="$repo_root/.gitlab/ci/android.yml"
-fixture_platforms="${MAGISK_TEST_SDK_PLATFORMS_DIR:-/opt/android-sdk/platforms}"
+
+# Where the fixture platform trees staged into channel roots come from. The
+# default is synthesized under $tmp (see the fixtures section below) so the run
+# depends on nothing the runner has installed. MAGISK_TEST_SDK_PLATFORMS_DIR
+# remains as an optional override that points the staging source at a real SDK,
+# for running the same contract against real package metadata.
+fixture_override="${MAGISK_TEST_SDK_PLATFORMS_DIR:-}"
 
 # Identity that carries AndroidVersion.CodeName. The stable copy next to it only
 # exists to prove a stable request leaves a preview alone (and vice versa).
@@ -113,7 +129,6 @@ list_platforms() {
 step "extracting the platform identity contract from $(basename "$android_yml")"
 
 [ -e "$android_yml" ] || die "missing $android_yml"
-[ -d "$fixture_platforms" ] || die "missing fixture SDK platforms dir: $fixture_platforms (set MAGISK_TEST_SDK_PLATFORMS_DIR)"
 grep -qF "$marker_start" "$android_yml" || die "marker '$marker_start' not found in $android_yml"
 grep -qF "$marker_end" "$android_yml" || die "marker '$marker_end' not found in $android_yml"
 
@@ -163,13 +178,74 @@ ok "extracted region parses as bash ($(wc -l < "$identity_sh" | tr -d ' ') lines
 . "$identity_sh"
 
 # ---------------------------------------------------------------------------
-# Fixtures: real platform copies out of a host SDK, into throwaway roots.
+# Fixtures: minimal platform trees synthesized under the throwaway root, then
+# staged from there into channel roots. An override may still stage from a real
+# SDK, but nothing on the default path may depend on what the host installed.
 # ---------------------------------------------------------------------------
-step "staging fixtures from $fixture_platforms"
+if [ -n "$fixture_override" ]; then
+  fixture_platforms="$fixture_override"
+  [ -d "$fixture_platforms" ] \
+    || die "MAGISK_TEST_SDK_PLATFORMS_DIR=$fixture_platforms is not a directory (unset it to run against the synthesized fixtures)"
+else
+  fixture_platforms="$tmp/fixtures/platforms"
+fi
+
+make_fixture_platform() {
+  # make_fixture_platform <dir> <codename> <api level> <beta version>
+  # A minimal-but-honest platform directory, built to the exact contract the
+  # region under test parses -- verified by reading android.yml, not by copying
+  # a host package.xml:
+  #   * magisk_android_platform_metadata reads only AndroidVersion.CodeName and
+  #     AndroidVersion.ApiLevel from source.properties (plus the basename).
+  #   * magisk_android_rewrite_platform_package_id is the only production reader
+  #     of package.xml and touches only the platforms;android-<id> token; the
+  #     api-level/codename/beta children below mirror what sdkmanager would have
+  #     written and are parsed by nothing here.
+  #   * android.jar is what the gradle-side path lookup opens; this test asserts
+  #     its presence, the production logic never reads its contents.
+  local dir="$1" codename="$2" api_level="$3" beta="$4"
+  mkdir -p "$dir"
+  {
+    printf 'Pkg.Desc=Android SDK Platform %s\n' "${codename:-$api_level}"
+    printf 'Pkg.UserSrc=false\n'
+    printf 'Pkg.Revision=1\n'
+    printf 'AndroidVersion.ApiLevel=%s\n' "$api_level"
+    printf 'AndroidVersion.CodeName=%s\n' "$codename"
+    [ -n "$beta" ] && printf 'AndroidVersion.BetaVersion=%s\n' "$beta"
+    printf 'AndroidVersion.ExtensionLevel=25\n'
+    printf 'AndroidVersion.IsBaseFramework=true\n'
+  } > "$dir/source.properties"
+  {
+    printf '<localPackage path="platforms;%s" obsolete="false">\n' "$(basename "$dir")"
+    printf '  <api-level>%s</api-level>\n' "$api_level"
+    [ -n "$codename" ] && printf '  <codename>%s</codename>\n' "$codename"
+    [ -n "$beta" ] && printf '  <beta>%s</beta>\n' "$beta"
+    printf '  <display-name>Android SDK Platform %s</display-name>\n' "$(basename "$dir")"
+    printf '</localPackage>\n'
+  } > "$dir/package.xml"
+  : > "$dir/android.jar"
+}
+
+if [ -z "$fixture_override" ]; then
+  mkdir -p "$fixture_platforms"
+  make_fixture_platform "$fixture_platforms/$fixture_stable" "" "37.2" ""
+  make_fixture_platform "$fixture_platforms/$fixture_preview" "$fixture_codename" "37.2" "1"
+  make_fixture_platform "$fixture_platforms/$fixture_preview_next" "$fixture_codename" "37.2" "2"
+fi
+
+step "staging fixtures from $fixture_platforms$(
+  [ -n "$fixture_override" ] && printf ' (MAGISK_TEST_SDK_PLATFORMS_DIR override)' || printf ' (synthesized)'
+)"
 
 for fixture_dir in "$fixture_stable" "$fixture_preview" "$fixture_preview_next"; do
   props="$fixture_platforms/$fixture_dir/source.properties"
-  [ -f "$props" ] || die "fixture SDK lacks $fixture_dir; set MAGISK_TEST_SDK_PLATFORMS_DIR"
+  if [ -z "$fixture_override" ]; then
+    # Synthesized a few lines above; a miss here is this builder failing, not a
+    # package the runner is missing.
+    [ -f "$props" ] || die "could not synthesize fixture platform $fixture_dir under $fixture_platforms"
+  else
+    [ -f "$props" ] || die "the SDK at MAGISK_TEST_SDK_PLATFORMS_DIR=$fixture_platforms has no platform $fixture_dir (unset it to use the synthesized fixtures)"
+  fi
   printf '  fixture %-20s codename=%-4s api=%s beta=%s\n' "$fixture_dir" \
     "$(sed -n 's/^AndroidVersion\.CodeName=//p' "$props" | head -n 1)" \
     "$(sed -n 's/^AndroidVersion\.ApiLevel=//p' "$props" | head -n 1)" \
