@@ -63,14 +63,16 @@ napgram-plugin:typecheck:
     - bash scripts/check-esm-imports.sh
     - bun run validate
     - bun run type-check
-    # Repos that ship a test script get it run here; --if-present keeps repos
-    # without tests green. A repo defining test:ci (junit reporter) prefers it,
+    # Repos that ship a test script get it run here; repos without one are
+    # skipped by the "test" key guard (bun run has no npm --if-present: an
+    # unknown script falls through to the shell, where /usr/bin/test exits 1).
+    # A repo defining test:ci (junit reporter) prefers it,
     # and the junit.xml below feeds the GitLab test panel.
     - |
       if grep -q '"test:ci"' package.json 2>/dev/null; then
         bun run test:ci
-      else
-        bun run --if-present test
+      elif grep -q '"test":' package.json; then
+        bun run test
       fi
   artifacts:
     when: always
