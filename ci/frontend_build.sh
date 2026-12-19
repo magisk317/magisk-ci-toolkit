@@ -27,6 +27,13 @@ frontend_build() {
   [[ -f "$package_json" ]] || { echo "frontend_build: package.json not found: $package_json" >&2; return 2; }
 
   bash "$toolkit_dir/ensure_bun.sh" "$package_json"
+  # ensure_bun runs as a child process; its PATH export dies there. Do the
+  # paired export here so a managed install wins over any image-preinstalled
+  # bun, and print the version in use so a pin drift can never pass green.
+  export BUN_INSTALL="${BUN_INSTALL:-$HOME/.bun}"
+  export PATH="$BUN_INSTALL/bin:$PATH"
+  hash -r 2>/dev/null || true
+  echo "frontend_build: using bun $(bun --version 2>/dev/null || echo none) at $(command -v bun || echo none)"
   cd "$frontend_dir"
 
   if [[ -n "${MAGISK_FRONTEND_INSTALL_COMMAND:-}" ]]; then

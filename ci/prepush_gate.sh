@@ -39,7 +39,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-IMAGE="registry.gitlab.com/magisk3171/shared/magisk-ci-toolkit/utility:3.24.2"
+IMAGE="registry.gitlab.com/magisk3171/shared/magisk-ci-toolkit/utility:3.24.4"
 LOG_DIR="$REPO/.build-logs"
 mkdir -p "$LOG_DIR"
 

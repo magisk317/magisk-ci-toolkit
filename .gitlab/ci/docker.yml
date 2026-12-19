@@ -10,7 +10,7 @@
 #   - Tags follow the upstream base versions (see docker/ci/versions.env):
 #     utility → full Alpine release (e.g. 3.24.2) read from the built image,
 #     android-jdk → Temurin tag (27_35), zygisk-rust → Rust (1.99.1),
-#     webui-bun → Bun (1.4.4), plugin-bun → Bun (1.4.4).
+#     webui-bun → Bun (1.5.0), plugin-bun → Bun (1.5.0).
 #   - Consumers must pin an immutable `<version>` tag (or digest); `latest`
 #     exists only as a convenience and MUST NOT be referenced from consumer
 #     pipelines.

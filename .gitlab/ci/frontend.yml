@@ -4,7 +4,7 @@
 .magisk_frontend_bun:
   image: "$MAGISK_FRONTEND_BUN_IMAGE"
   variables:
-    MAGISK_FRONTEND_BUN_IMAGE: "oven/bun:1.4-alpine"
+    MAGISK_FRONTEND_BUN_IMAGE: "oven/bun:1.5-alpine"
     BUN_INSTALL_CACHE_DIR: "$CI_PROJECT_DIR/.bun-cache"
     BUN_CONFIG_REGISTRY: "https://registry.npmjs.org"
   cache:
