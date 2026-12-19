@@ -70,6 +70,13 @@
       # The builder is a fresh container that does NOT inherit the dind
       # daemon's proxy, so the domestic runner must inject it explicitly or
       # docker.io metadata lookups time out (pipeline 3206948236).
+      # The proxy endpoint is a masked project variable (never inline YAML):
+      # MAGISK_CI_HTTP_PROXY_HOST (IP) + optional MAGISK_CI_HTTP_PROXY_PORT.
+      # GitLab cannot mask values containing ':' or '/', hence host-only.
+      if [ -n "${MAGISK_CI_HTTP_PROXY_HOST:-}" ]; then
+        MAGISK_CI_HTTP_PROXY="http://${MAGISK_CI_HTTP_PROXY_HOST}:${MAGISK_CI_HTTP_PROXY_PORT:-7890}"
+        export MAGISK_CI_HTTP_PROXY
+      fi
       set -- --name mci-cache --driver docker-container
       if [ -n "${MAGISK_CI_HTTP_PROXY:-}" ]; then
         set -- "$@" \
@@ -191,8 +198,10 @@ docker:build:amd64:
     # apk fallback already trusts.
     MAGISK_CI_DEB_MIRROR: "http://mirrors.tuna.tsinghua.edu.cn"
     # Same egress the host docker daemon uses (proxy.conf on the runner box);
-    # consumed by the buildx builder bootstrap above.
-    MAGISK_CI_HTTP_PROXY: "http://10.33.207.217:7890"
+    # consumed by the buildx builder bootstrap above. The endpoint now comes
+    # from the MAGISK_CI_HTTP_PROXY_HOST masked project variable (see
+    # .docker:build:base before_script); arm64 has no such variable set and
+    # stays proxy-free by design.
     MAGISK_CI_ARCH_TAG: "amd64"
 
 docker:build:arm64:
@@ -201,6 +210,11 @@ docker:build:arm64:
     - .rules:docker_images
   tags:
     - magisk-arm64-linux
+  # Oracle box is 4 OCPU: five matrix builds at once thrash the network
+  # stack (builds are network-bound, CPU 6-16%). One shared resource group
+  # makes all five matrix jobs mutually exclusive -> at most one arm64 image
+  # build at a time. Gradle-heavy jobs stay bounded by build-guard slots.
+  resource_group: "magisk-ci-toolkit-image-build-arm64"
   variables:
     MAGISK_CI_DOCKER_ARCH: "arm64"
     MAGISK_CI_ARCH_TAG: "arm64"
