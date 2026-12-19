@@ -73,7 +73,11 @@
       # The proxy endpoint is a masked project variable (never inline YAML):
       # MAGISK_CI_HTTP_PROXY_HOST (IP) + optional MAGISK_CI_HTTP_PROXY_PORT.
       # GitLab cannot mask values containing ':' or '/', hence host-only.
-      if [ -n "${MAGISK_CI_HTTP_PROXY_HOST:-}" ]; then
+      # amd64/domestic only: the project-level masked variable is visible
+      # to arm64 jobs too, but the oracle runner has direct egress and the
+      # domestic endpoint is unreachable from there (pipeline 3221955739:
+      # all five arm64 builds died on proxyconnect i/o timeout).
+      if [ -n "${MAGISK_CI_HTTP_PROXY_HOST:-}" ] && [ "${MAGISK_CI_DOCKER_ARCH}" = "amd64" ]; then
         MAGISK_CI_HTTP_PROXY="http://${MAGISK_CI_HTTP_PROXY_HOST}:${MAGISK_CI_HTTP_PROXY_PORT:-7890}"
         export MAGISK_CI_HTTP_PROXY
       fi
