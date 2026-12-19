@@ -7,6 +7,11 @@
   # A serial orchestrator must survive the beta push produced by its own
   # merge. The protected Renovate controller cancels obsolete orchestrators.
   interruptible: false
+  # Backstop for a hung wait: on 2026-12-19 the serial loop converge-polled for
+  # 3.5 hours after a foreign commit moved the target branch mid-scan (the
+  # external-commit guard in renovate_serial_loop.sh is the real fix). 40m
+  # covers a multi-round scan of the full set plus bounded waiting.
+  timeout: "40m"
   # GitLab transiently returns 503 while a rate-limit window is active, which
   # fails the serial loop on its first API call and skips the consumer sync
   # scheduled in the next stage. Renovate is idempotent, so a rerun refreshes

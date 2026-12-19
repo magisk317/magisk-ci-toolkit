@@ -218,6 +218,10 @@ renovate:self-automerge:
   stage: maintenance
   interruptible: false
   needs: []
+  # Busy-waits for the renovate:gitlab job (timeout 40m) by design, so the
+  # backstop must sit above that; 2026-12-19 saw both jobs hold arm64 slots for
+  # 3.5 hours on a hung sibling.
+  timeout: "55m"
   # One dropped TLS connection during get_sources must not silently skip the
   # merge of this repository's own Renovate MRs for a day (the api_retry
   # ladder protects script-internal API calls, not the runner's git fetch).
@@ -256,6 +260,7 @@ renovate:reconcile:
   # must not cancel it between a validated request and its merge.
   interruptible: false
   needs: []
+  timeout: "30m"
   # Same transport hardening as the controller jobs: one dropped connection
   # during get_sources must not skip a sweep (the api_retry ladder protects
   # script-internal API calls, not the runner's git fetch).

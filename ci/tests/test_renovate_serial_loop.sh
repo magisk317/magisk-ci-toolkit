@@ -22,7 +22,7 @@ case "$MOCK_SCENARIO:$count" in
   two-rounds:2 | locked-race:2)
     printf '%s\n' "done" >"$MOCK_STATE_FILE"
     ;;
-  already-merged:1)
+  already-merged:1 | external-tip-abort:1)
     printf '%s\n' "done" >"$MOCK_STATE_FILE"
     ;;
   rate-limit-window:1)
@@ -268,7 +268,8 @@ if [[ "$url" == */repository/branches/* ]]; then
   else
     sha="$BASE_SHA"
   fi
-  jq -n --arg sha "$sha" '{commit:{id:$sha}}' >"$output_file"
+  jq -n --arg sha "$sha" --arg email "${MOCK_TIP_AUTHOR_EMAIL:-}" \
+    '{commit:{id:$sha} + (if $email == "" then {} else {author_email:$email} end)}' >"$output_file"
   exit 0
 fi
 
@@ -431,6 +432,8 @@ run_case() {
     MOCK_BEHIND="${MOCK_BEHIND:-}" \
     MOCK_REBASED_FILE="$case_dir/rebased" \
     MOCK_REBASE_HTTP_STATUS="${MOCK_REBASE_HTTP_STATUS:-}" \
+    MOCK_TIP_AUTHOR_EMAIL="${MOCK_TIP_AUTHOR_EMAIL:-}" \
+    MAGISK_RENOVATE_GIT_AUTHOR="${MAGISK_RENOVATE_GIT_AUTHOR:-Renovate <renovate@example.com>}" \
     CI_API_V4_URL="https://gitlab.example/api/v4" \
     CI_PROJECT_ID="123" \
     CI_PROJECT_DIR="$case_dir/project" \
@@ -715,6 +718,27 @@ fi
 # run: the streak resets whenever a poll completes without a 429.
 if grep -F "aborting instead of burning the poll window" "$tmp_root/two-rounds/output.log" >/dev/null; then
   echo "a healthy run must not trip the rate-limit guard" >&2
+  exit 1
+fi
+
+# A foreign commit on the target branch must end the converge wait at once. On
+# 2026-12-19 (toolkit schedule 3221282178) a chore merge landed on main while
+# the scan was running; with no Renovate request to match, the loop spent 3.5
+# hours in converge polls and rate-limited its own API reads into 429s, holding
+# the runner slot the whole time.
+MOCK_MERGE_SHA_OVERRIDE=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee \
+  MOCK_TIP_AUTHOR_EMAIL=someone@example.com run_case external-tip-abort none
+[[ "$(cat "$tmp_root/external-tip-abort/status")" == "0" ]] || {
+  cat "$tmp_root/external-tip-abort/output.log" >&2
+  exit 1
+}
+grep -F "External commit bbbbbbbbbb (author <someone@example.com>) landed on beta" \
+  "$tmp_root/external-tip-abort/output.log" >/dev/null || {
+  cat "$tmp_root/external-tip-abort/output.log" >&2
+  exit 1
+}
+if grep -F "waiting for API state to converge" "$tmp_root/external-tip-abort/output.log" >/dev/null; then
+  echo "an external tip commit must end the wait, not converge-poll" >&2
   exit 1
 fi
 

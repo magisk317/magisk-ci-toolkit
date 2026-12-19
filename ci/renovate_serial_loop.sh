@@ -98,6 +98,14 @@ require_unsigned_integer "CI_PROJECT_ID" "$CI_PROJECT_ID"
 poll_interval="${MAGISK_RENOVATE_MR_POLL_INTERVAL_SECONDS:-$DEFAULT_POLL_INTERVAL_SECONDS}"
 max_polls="${MAGISK_RENOVATE_MR_MAX_POLLS:-$DEFAULT_MAX_POLLS}"
 no_mr_grace_polls="${MAGISK_RENOVATE_NO_MR_GRACE_POLLS:-$DEFAULT_NO_MR_GRACE_POLLS}"
+
+# Identity of the account whose commits count as "ours" when deciding whether a
+# target-branch move was produced by this loop. A foreign commit (a human chore
+# merge landing mid-scan, 2026-12-19 schedule 3221282178) can never be matched
+# by find_merged_after_scan, and converge-polling it burns hours while its own
+# API reads degrade into 429s.
+renovate_author_email_lc="$(printf '%s' "${MAGISK_RENOVATE_GIT_AUTHOR:-}" \
+  | sed -e 's/.*<//' -e 's/>.*//' | tr 'A-Z' 'a-z')"
 max_rate_limited_polls="${MAGISK_RENOVATE_MAX_RATE_LIMITED_POLLS:-$DEFAULT_MAX_RATE_LIMITED_POLLS}"
 max_rounds="${MAGISK_RENOVATE_MAX_ROUNDS:-$HARD_MAX_ROUNDS}"
 require_unsigned_integer "MAGISK_RENOVATE_MR_POLL_INTERVAL_SECONDS" "$poll_interval"
@@ -220,6 +228,13 @@ get_target_branch_sha() {
   branch_sha="$(jq -r '.commit.id // empty' "$branch_file")"
   require_sha "target branch SHA" "$branch_sha"
   printf '%s\n' "${branch_sha,,}"
+}
+
+# The branches response is kept at $tmp_dir/branch.json by get_target_branch_sha;
+# reading the tip author from it costs no extra API call.
+last_tip_author_email() {
+  jq -r '.commit.author_email // .commit.committer_email // empty' \
+    "$tmp_dir/branch.json" | tr 'A-Z' 'a-z'
 }
 
 list_renovate_mrs() {
@@ -704,6 +719,7 @@ wait_for_scan_result() {
   local iid
   local current_sha
   local rate_limit_before
+  local tip_author_email
 
   for ((poll = 1; poll <= max_polls; poll++)); do
     rate_limit_before="$(rate_limit_count)"
@@ -719,6 +735,12 @@ wait_for_scan_result() {
       if iid="$(find_merged_after_scan "$pre_round_sha")"; then
         echo "Detected already-merged Renovate merge request !${iid} after the scan."
         return 0
+      fi
+      tip_author_email="$(last_tip_author_email)"
+      if [[ -n "$tip_author_email" && -n "$renovate_author_email_lc" \
+            && "$tip_author_email" != "$renovate_author_email_lc" ]]; then
+        echo "External commit ${current_sha:0:10} (author <${tip_author_email}>) landed on ${CI_COMMIT_REF_NAME} during the scan; ending this round without waiting."
+        return 10
       fi
       echo "Target branch changed without a matching Renovate merge request; waiting for API state to converge."
     elif ((poll >= no_mr_grace_polls)); then
