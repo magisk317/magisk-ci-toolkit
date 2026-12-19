@@ -105,7 +105,7 @@ no_mr_grace_polls="${MAGISK_RENOVATE_NO_MR_GRACE_POLLS:-$DEFAULT_NO_MR_GRACE_POL
 # by find_merged_after_scan, and converge-polling it burns hours while its own
 # API reads degrade into 429s.
 renovate_author_email_lc="$(printf '%s' "${MAGISK_RENOVATE_GIT_AUTHOR:-}" \
-  | sed -e 's/.*<//' -e 's/>.*//' | tr 'A-Z' 'a-z')"
+  | sed -e 's/.*<//' -e 's/>.*//' | tr '[:upper:]' '[:lower:]')"
 max_rate_limited_polls="${MAGISK_RENOVATE_MAX_RATE_LIMITED_POLLS:-$DEFAULT_MAX_RATE_LIMITED_POLLS}"
 max_rounds="${MAGISK_RENOVATE_MAX_ROUNDS:-$HARD_MAX_ROUNDS}"
 require_unsigned_integer "MAGISK_RENOVATE_MR_POLL_INTERVAL_SECONDS" "$poll_interval"
@@ -234,7 +234,7 @@ get_target_branch_sha() {
 # reading the tip author from it costs no extra API call.
 last_tip_author_email() {
   jq -r '.commit.author_email // .commit.committer_email // empty' \
-    "$tmp_dir/branch.json" | tr 'A-Z' 'a-z'
+    "$tmp_dir/branch.json" | tr '[:upper:]' '[:lower:]'
 }
 
 list_renovate_mrs() {
