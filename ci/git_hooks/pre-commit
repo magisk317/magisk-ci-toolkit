@@ -101,3 +101,26 @@ if [ -n "$recent_unstaged" ]; then
   done
   echo "  若是本笔改动的一部分，请 git add 后重新提交；若是他人 WIP 可忽略。" >&2
 fi
+
+# ---- bun staged gate (Bun 1.5 built-ins) --------------------------------
+# Fast per-commit feedback for JS/TS repos: lint and format-check only the
+# files being committed. Repo-level gates (bun lint --max-warnings=0, CI)
+# stay the authority; this only moves the tripwire earlier. Skipped when
+# bun is not on PATH or no toolchain dir with a bunfig.toml is present.
+if command -v bun >/dev/null 2>&1; then
+  _bun_root=$(git rev-parse --show-toplevel)
+  for _d in . worker frontend/webui; do
+    [ -f "$_bun_root/$_d/bunfig.toml" ] || continue
+    (
+      cd "$_bun_root/$_d"
+      bun lint --no-script --staged --max-warnings=0 || {
+        echo "pre-commit: bun lint found staged problems (fix: bun lint --staged --fix)" >&2
+        exit 1
+      }
+      bun fmt --staged --check || {
+        echo "pre-commit: staged files need formatting (fix: bun fmt --staged)" >&2
+        exit 1
+      }
+    ) || exit 1
+  done
+fi
