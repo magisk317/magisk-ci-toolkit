@@ -2,9 +2,9 @@
 # Wire the pointer gate into every /root/play checkout through core.hooksPath.
 #
 # One hook directory (this repo's ci/git_hooks) instead of 14 copies, so the gate is versioned
-# with the tooling it runs. Repos here may carry core.hooksPath=/home/lzc/.git-sign-hooks, which
-# is a leftover from the lzc machine: that path does not exist on debian, so git silently ran no
-# hooks at all. Commit/tag signing is unaffected - it comes from the repository-local
+# with the tooling it runs. Repos here may carry a core.hooksPath pointing into a former build
+# machine's per-user home directory (a .git-sign-hooks path that does not exist on debian), so
+# git silently ran no hooks at all. Commit/tag signing is unaffected - it comes from the repository-local
 # commit.gpgsign / tag.gpgsign / user.signingkey (the global config carries no identity at all),
 # not from a hook. The previous value is printed and backed up before being replaced.
 set -uo pipefail
@@ -38,12 +38,15 @@ for r in $REPOS; do
 done
 if [ "$DRY" = "0" ]; then
   # remove any junk created by an earlier buggy run that joined an absolute hooksPath onto the
-  # repo root (that produced <repo>/home/lzc/.git-sign-hooks); refuse if anything is tracked.
+  # repo root (that produced <repo>/home/<user>/.git-sign-hooks); refuse if anything is tracked.
   for r in $REPOS; do
-    p="$PLAY/$r/home/lzc/.git-sign-hooks"
-    [ -d "$p" ] || continue
-    if [ -n "$(git -C "$(dirname "$(dirname "$(dirname "$(dirname "$p")")")")" ls-files home 2>/dev/null)" ]; then
-      echo "   WARN $p has tracked files - leaving it alone"
+    stray=0
+    for p in "$PLAY/$r"/home/*/.git-sign-hooks; do
+      [ -e "$p" ] && stray=1
+    done
+    [ "$stray" = "1" ] || continue
+    if [ -n "$(git -C "$PLAY/$r" ls-files home 2>/dev/null)" ]; then
+      echo "   WARN $r/home has tracked files - leaving it alone"
       continue
     fi
     rm -rf "${PLAY:?}/$r/home"
