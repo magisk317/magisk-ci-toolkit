@@ -18,7 +18,7 @@
   # the same branches instead of opening duplicates.
   retry:
     max: 2
-  image: "renovate/renovate:45.44.4"
+  image: "renovate/renovate:45.44.5"
   stage: maintenance
   needs: []
   variables:
