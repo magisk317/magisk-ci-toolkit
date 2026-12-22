@@ -24,6 +24,7 @@ ci_file="$root_dir/.gitlab-ci.yml"
 
 sha_regex='^[0-9a-fA-F]{40}$'
 ref="$(sed -nE 's/^[[:space:]]*MAGISK_CI_TOOLKIT_REF:[[:space:]]*"?([^"[:space:]]+)"?[[:space:]]*$/\1/p' "$ci_file" | head -n 1)"
+ref="${ref#\'}"; ref="${ref%\'}"  # single quotes are the consumer-side bun-fmt house style
 [[ "$ref" =~ $sha_regex ]] || { echo "toolkit ref must be one full SHA, got: $ref" >&2; exit 1; }
 expected_ref="$(printf '%s' "$ref" | tr '[:upper:]' '[:lower:]')"
 
@@ -42,7 +43,7 @@ fi
 
 mapfile -t refs < <(awk '
   /project:[[:space:]]*magisk3171\/shared\/magisk-ci-toolkit/ { seen=1; next }
-  seen && /ref:/ { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/["[:space:]]/, ""); print; seen=0 }
+  seen && /ref:/ { sub(/^[^:]*:[[:space:]]*/, ""); gsub(/["\047[:space:]]/, ""); print; seen=0 }
 ' "$ci_file")
 (( ${#refs[@]} > 0 )) || { echo "no toolkit includes found" >&2; exit 1; }
 for include_ref in "${refs[@]}"; do
