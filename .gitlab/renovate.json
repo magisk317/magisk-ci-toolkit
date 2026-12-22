@@ -10,5 +10,14 @@
   ],
   "baseBranchPatterns": [
     "main"
+  ],
+  "packageRules": [
+    {
+      "description": "kotlinx-datetime: upstream publishes a parallel maintenance line whose qualifier (-0.6.x-compat) is an UNKNOWN qualifier, and Maven ordering ranks unknown qualifiers AFTER the plain release, so the default gradle versioning keeps 'upgrading' un-suffixed pins back onto the compat line and the catalog ping-pongs. Use semver so the suffix is treated as a prerelease and the plain release stays the update target.",
+      "matchPackageNames": [
+        "org.jetbrains.kotlinx:kotlinx-datetime"
+      ],
+      "versioning": "semver"
+    }
   ]
 }
