@@ -106,6 +106,17 @@ def main() -> int:
     parser.add_argument("--config", required=True)
     parser.add_argument("--tasks-file", required=True)
     parser.add_argument("--paths-file")
+    parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        metavar="MODULE_DIR",
+        help=(
+            "repository-relative module directory to exempt from the mapping "
+            "coverage (repeatable); for checked-out gitlinks such as "
+            "build-logic that are no longer Gradle modules of this build"
+        ),
+    )
     args = parser.parse_args()
 
     root = Path(args.root).resolve()
@@ -115,6 +126,10 @@ def main() -> int:
     selected = {line.strip() for line in Path(args.tasks_file).read_text(encoding="utf-8").splitlines() if line.strip()}
     roots = module_roots(root)
     modules = test_modules(root, roots)
+    excluded = {e.strip().rstrip("/") for e in args.exclude if e.strip()}
+    if excluded:
+        roots = [r for r in roots if str(r.relative_to(root)) not in excluded]
+        modules = {m for m in modules if str(m.relative_to(root)) not in excluded}
     failures: list[str] = []
     full = full_scope(paths, config)
 
