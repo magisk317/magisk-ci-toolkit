@@ -80,8 +80,10 @@ copies. After publishing a toolkit commit, regenerate a consumer with:
 bash codegen/sync_consumer_bootstrap.sh /path/to/consumer <full-40-character-commit-sha>
 ```
 
-Use `--check` in maintenance jobs to fail when either `scripts/resolve_ci_toolkit.sh` or
-`scripts/sync_shared_gradle.sh` has drifted from the generated form.
+Use `--check` in maintenance jobs to fail when `scripts/resolve_ci_toolkit.sh` has drifted from
+the generated form. Regeneration also retires `scripts/sync_shared_gradle.sh`: that wrapper called
+into the build-logic gitlink the artifact-first cutover replaced with the plugin portal, so write
+mode deletes a legacy copy and `--check` fails while one is still committed.
 
 ### pnpm toolchain
 
