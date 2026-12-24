@@ -18,6 +18,16 @@
         "org.jetbrains.kotlinx:kotlinx-datetime"
       ],
       "versioning": "semver"
+    },
+    {
+      "description": "The Renovate docker pin in .gitlab/ci/renovate.yml is tracked by this repository's own loop. Upstream ships new patch releases roughly hourly and the serial loop automerges each one as fast as it validates, so every merge re-ages all thirteen consumers' pinned toolkit SHAs (pointer-gate DRIFT noise on every fleet push). Confine self-updates to the Monday window around the daily orchestrator's 05:30 UTC run and stop rebasing stale update branches outside it.",
+      "matchPackageNames": [
+        "renovate/renovate"
+      ],
+      "schedule": [
+        "before 8am on monday"
+      ],
+      "updateNotScheduled": false
     }
   ]
 }
