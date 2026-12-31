@@ -52,6 +52,29 @@ fi
 
 echo 'PASS: Play release resolution cases'
 
+# Calendar versionName opt-in (fleet decision 2026-12-31):
+# MAGISK_CALVER_TODAY=1 makes the branch-driven alpha track take
+# its base name from ci/today_version_name.sh (Asia/Shanghai today) while the
+# versionCode axis is untouched; a tag-driven production resolution with the
+# same flag still reads the toml.
+calver_today="$(TZ=Asia/Shanghai date +%y.%-m.%-d)"
+(cd "$tmp_dir/repo" && env -u ANDROID_PUBLISHER_CREDENTIALS CI_COMMIT_TAG='' CI_COMMIT_BRANCH=beta \
+  CI_PIPELINE_IID=175 MAGISK_CALVER_TODAY=1 \
+  bash "$script_dir/../resolve_play_release.sh" --package-name example.app \
+    --version-file "$tmp_dir/libs.versions.toml" --output "$tmp_dir/out" --initial-version-code 1569 \
+    >/dev/null 2>&1)
+grep -Fq 'MAGISK_PLAY_TRACK=alpha' "$tmp_dir/out" || { echo 'FAIL: calver branch case must stay on the alpha track' >&2; exit 1; }
+grep -Fq "MAGISK_PLAY_VERSION_NAME=${calver_today}-alpha.175" "$tmp_dir/out" || { echo 'FAIL: calver branch case must take the base name from the calendar helper' >&2; exit 1; }
+grep -Fq 'MAGISK_PLAY_VERSION_CODE=1570' "$tmp_dir/out" || { echo 'FAIL: calver must not move the versionCode axis' >&2; exit 1; }
+(cd "$tmp_dir/repo" && env -u ANDROID_PUBLISHER_CREDENTIALS CI_COMMIT_TAG=v0.2.3 CI_COMMIT_BRANCH='' \
+  CI_PIPELINE_IID=175 MAGISK_CALVER_TODAY=1 \
+  bash "$script_dir/../resolve_play_release.sh" --package-name example.app \
+    --version-file "$tmp_dir/libs.versions.toml" --output "$tmp_dir/out" --initial-version-code 1569 \
+    >/dev/null 2>&1)
+grep -Fq 'MAGISK_PLAY_VERSION_NAME=0.2.3' "$tmp_dir/out" || { echo 'FAIL: tag-driven production must ignore MAGISK_CALVER_TODAY' >&2; exit 1; }
+
+echo 'PASS: Play release calendar versionName opt-in'
+
 # Contract: the review gate must read the real lifecycle from the read-only
 # per-track releases endpoint (the legacy edits->tracks listing keeps
 # reporting "completed" for a submission that is still in review, so it can

@@ -997,6 +997,20 @@
         echo "version axis: allocated code=$allocated_code for scope=$MAGISK_VERSION_SCOPE"
       fi
       : "${MAGISK_GRADLE_ARGS:=--warning-mode all}"
+      # Opt-in calendar versionName (fleet decision 2026-12-31):
+      # MAGISK_CALVER_TODAY=1 makes the daily CI build take its
+      # base versionName from ci/today_version_name.sh -- Asia/Shanghai today
+      # in yy.m.d shape, the toolkit's single source for it. The date is never
+      # read from CI_PIPELINE_CREATED_AT (that clock is UTC). Appended after
+      # the consumer args so it overrides any -PversionName they carry, the
+      # same last-flag-wins contract as -PversionCode above. Unset flag: the
+      # job behaves exactly as before.
+      if [ "${MAGISK_CALVER_TODAY:-0}" = "1" ]; then
+        calver_version_name="$(bash "$MAGISK_CI_TOOLKIT_DIR/ci/today_version_name.sh")"
+        MAGISK_GRADLE_ARGS="${MAGISK_GRADLE_ARGS} -PversionName=${calver_version_name}"
+        export MAGISK_GRADLE_ARGS
+        echo "version axis: calendar versionName=${calver_version_name}"
+      fi
       if [ -z "${MAGISK_ANDROID_BUILD_TASKS:-}" ]; then
         echo "MAGISK_ANDROID_BUILD_TASKS is required" >&2
         exit 2

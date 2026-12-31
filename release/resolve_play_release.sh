@@ -60,6 +60,16 @@ else
   exit 1
 fi
 
+# Opt-in calendar versionName for branch-driven resolutions (fleet decision
+# 2026-12-31): MAGISK_CALVER_TODAY=1 swaps the base version name for the
+# ci/today_version_name.sh value (Asia/Shanghai
+# today, yy.m.d) so the alpha track follows the same daily calendar as the
+# CI builds. Tag-driven and production resolutions keep reading the toml.
+if [[ -z "$tag" && "$track" != production && "${MAGISK_CALVER_TODAY:-0}" == 1 ]]; then
+  today_script="$(cd "$(dirname "${BASH_SOURCE[0]}")/../ci" && pwd)/today_version_name.sh"
+  version_name="$(bash "$today_script")"
+fi
+
 ci_number="${CI_PIPELINE_IID:-${GITHUB_RUN_NUMBER:-}}"
 if [[ "$track" != production ]]; then
   [[ "$ci_number" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: CI pipeline number is required for $track" >&2; exit 1; }
