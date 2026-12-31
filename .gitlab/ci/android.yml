@@ -55,9 +55,6 @@
     GRADLE_OPTS: "-Dorg.gradle.warning.mode=all -Dorg.gradle.workers.max=2"
     MAGISK_CI_TOOLKIT_DIR: "$CI_PROJECT_DIR/.magisk-ci-toolkit"
     MAGISK_CI_TOOLKIT_REPOSITORY: "https://gitlab.com/magisk3171/shared/magisk-ci-toolkit.git"
-    MAGISK_OTEL_EXPORT: "1"
-    MAGISK_OTEL_SERVICE_NAME: "magisk-ci"
-    MAGISK_OTEL_ENDPOINT: "https://136325658.otel.gitlab-o11y.com:14318/v1/traces"
   hooks:
     pre_get_sources_script:
       # GitLab source fetches occasionally reset HTTP/2 connections on this runner.
@@ -940,15 +937,6 @@
         . "$MAGISK_CI_TOOLKIT_DIR/android/install_arm_android_tools.sh"
       fi
 
-  after_script:
-    - |
-      set +e
-      if [ -x "${MAGISK_CI_TOOLKIT_DIR:-}/ci/otel_export.sh" ]; then
-        bash "$MAGISK_CI_TOOLKIT_DIR/ci/otel_export.sh" "ci.job"           "magisk.toolkit_ref=${MAGISK_CI_TOOLKIT_REF:-}"           "magisk.span_source=android_base_after_script"
-      else
-        echo "otel: helper missing, skip"
-      fi
-
 
 # Canonical rules for the debug/CI android:build job. A job-level `rules:` list
 # replaces whatever `extends` inherits, so consumers used to restate these
@@ -1040,16 +1028,9 @@
     paths:
       - .build-logs/ci-build.log
       - .build-logs/warning-summary.txt
-  # NOTE: this after_script REPLACES the inherited .magisk_android_base one
-  # (GitLab extends does not merge arrays), so the otel block is restated here.
   after_script:
     - |
       set +e
-      if [ -x "${MAGISK_CI_TOOLKIT_DIR:-}/ci/otel_export.sh" ]; then
-        bash "$MAGISK_CI_TOOLKIT_DIR/ci/otel_export.sh" "ci.job"           "magisk.toolkit_ref=${MAGISK_CI_TOOLKIT_REF:-}"           "magisk.span_source=android_build_after_script"
-      else
-        echo "otel: helper missing, skip"
-      fi
       # Fleet warning analysis, folded into the build job (2026-12-01): the build
       # log is already on THIS runner, so the analysis runs locally here instead
       # of a separate quality job pulling the whole build-log artifact back

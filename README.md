@@ -645,12 +645,6 @@ export MAGISK_ROOT_DEPTH=1
 export MAGISK_HAS_FRONTEND=false
 ```
 
-## Observability (GitLab OTEL)
-
-- CI helper: [`ci/otel_export.sh`](ci/otel_export.sh)
-- Android jobs export `ci.job` in `after_script` (disable with `MAGISK_OTEL_EXPORT=0`)
-- Group backend: resolved by `ci/otel_export.sh`; override per project with `MAGISK_OTEL_ENDPOINT`.
-
 
 ### GitLab → NapGram/QQ notifications
 

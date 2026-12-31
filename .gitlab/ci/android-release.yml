@@ -57,9 +57,6 @@
     GET_SOURCES_ATTEMPTS: "3"
     MAGISK_CI_TOOLKIT_DIR: "$CI_PROJECT_DIR/.magisk-ci-toolkit"
     MAGISK_CI_TOOLKIT_REPOSITORY: "https://gitlab.com/magisk3171/shared/magisk-ci-toolkit.git"
-    MAGISK_OTEL_EXPORT: "1"
-    MAGISK_OTEL_SERVICE_NAME: "magisk-ci"
-    MAGISK_OTEL_ENDPOINT: "https://136325658.otel.gitlab-o11y.com:14318/v1/traces"
     # Set to "true" to build an internal/CI variant: runtime-log export stays
     # available and telemetry is forced on. Public releases must keep it false.
     MAGISK_IS_CI_BUILD: "false"
@@ -77,17 +74,6 @@
         chmod +x scripts/resolve_ci_toolkit.sh
         bash scripts/resolve_ci_toolkit.sh >/dev/null
       fi
-  after_script:
-    - |
-      set +e
-      if [ -x "${MAGISK_CI_TOOLKIT_DIR:-}/ci/otel_export.sh" ]; then
-        bash "$MAGISK_CI_TOOLKIT_DIR/ci/otel_export.sh" "ci.job" \
-          "magisk.toolkit_ref=${MAGISK_CI_TOOLKIT_REF:-}" \
-          "magisk.span_source=linux_base_after_script"
-      else
-        echo "otel: helper missing, skip"
-      fi
-
 .magisk_android_release_guard:
   extends:
     - .magisk_linux_base

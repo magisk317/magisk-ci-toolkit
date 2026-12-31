@@ -92,10 +92,6 @@
           git -C "$tmp/toolkit" remote set-url origin "$toolkit_repository_auth"
         fi
         git -C "$tmp/toolkit" fetch --depth 1 origin "$ref" && git -C "$tmp/toolkit" checkout --detach --force FETCH_HEAD
-        if [ -x "$tmp/toolkit/ci/otel_export.sh" ]; then
-          export MAGISK_OTEL_SERVICE_NAME="${MAGISK_OTEL_SERVICE_NAME:-magisk-ci}"
-          bash "$tmp/toolkit/ci/otel_export.sh" "ci.telegram" "magisk.span_source=telegram_after_script"
-        fi
       fi
       # Legacy-room relay remains independent from the OTA receipt. The shared
       # marker hook runs after the successful Telegram state is written, so the
@@ -634,31 +630,6 @@
       bash scripts/resolve_ci_toolkit.sh >/dev/null
   rules:
     - if: '$CI_COMMIT_TAG =~ /^v[0-9]+[.][0-9]+[.][0-9]+.*$/'
-
-  after_script:
-    - |
-      set +e
-      apk add --no-cache bash curl python3 >/dev/null 2>&1 || true
-      if [ -n "${MAGISK_CI_TOOLKIT_REF:-}" ]; then
-        ref="$MAGISK_CI_TOOLKIT_REF"
-      else
-        ref="main"
-      fi
-      tmp="$(mktemp -d)"
-      if command -v git >/dev/null 2>&1 || apk add --no-cache git >/dev/null 2>&1; then
-        git init --quiet "$tmp/toolkit"
-        git -C "$tmp/toolkit" remote add origin "${MAGISK_CI_TOOLKIT_REPOSITORY:-https://gitlab.com/magisk3171/shared/magisk-ci-toolkit.git}"
-        toolkit_repository_auth="${MAGISK_CI_TOOLKIT_REPOSITORY:-https://gitlab.com/magisk3171/shared/magisk-ci-toolkit.git}"
-        if [ -n "${CI_JOB_TOKEN:-}" ] && [[ "$toolkit_repository_auth" == https://gitlab.com/* ]]; then
-          toolkit_repository_auth="${toolkit_repository_auth/https:\/\//https:\/\/gitlab-ci-token:${CI_JOB_TOKEN}@}"
-          git -C "$tmp/toolkit" remote set-url origin "$toolkit_repository_auth"
-        fi
-        git -C "$tmp/toolkit" fetch --depth 1 origin "$ref" && git -C "$tmp/toolkit" checkout --detach --force FETCH_HEAD
-        if [ -x "$tmp/toolkit/ci/otel_export.sh" ]; then
-          export MAGISK_OTEL_SERVICE_NAME="${MAGISK_OTEL_SERVICE_NAME:-magisk-ci}"
-          bash "$tmp/toolkit/ci/otel_export.sh" "ci.telegram" "magisk.span_source=telegram_after_script"
-        fi
-      fi
 
   script:
     - |
@@ -1440,10 +1411,6 @@
           git -C "$tmp/toolkit" remote set-url origin "$toolkit_repository_auth"
         fi
         git -C "$tmp/toolkit" fetch --depth 1 origin "$ref" && git -C "$tmp/toolkit" checkout --detach --force FETCH_HEAD
-        if [ -x "$tmp/toolkit/ci/otel_export.sh" ]; then
-          export MAGISK_OTEL_SERVICE_NAME="${MAGISK_OTEL_SERVICE_NAME:-magisk-ci}"
-          bash "$tmp/toolkit/ci/otel_export.sh" "ci.telegram" "magisk.span_source=telegram_images_after_script"
-        fi
       fi
       # Legacy-room relay (same contract as .magisk_telegram_ci): consumers
       # set MAGISK_TELEGRAM_LEGACY_NOTICE_CHAT to announce each drop in a
