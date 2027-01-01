@@ -474,7 +474,20 @@ jobs:
             echo "::error::sdkmanager not found; cannot accept Android SDK licenses"
             exit 1
           fi
-          yes | "$SDKMANAGER" --licenses >"${RUNNER_TEMP:-/tmp}/sdkmanager-licenses.log"
+          LOG="${RUNNER_TEMP:-/tmp}/sdkmanager-licenses.log"
+          # Bounded prompts: `yes` dies with EPIPE ("yes: standard output:
+          # Broken pipe") once sdkmanager closes stdin and exits, and pipefail
+          # then lets the writer's death mask a successful acceptance (observed
+          # in the 27.1.0 dry-runs: acceptance ran, the step failed). A few
+          # hundred printf bytes fit in the pipe buffer, so the writer always
+          # exits 0 and sdkmanager's status is the step's verdict. The log is
+          # replayed either way so a real sdkmanager failure is visible.
+          if printf 'y\n%.0s' {1..200} | "$SDKMANAGER" --licenses >"$LOG" 2>&1; then
+            echo "sdkmanager --licenses succeeded; output:"
+          else
+            echo "::error::sdkmanager --licenses failed; output:"
+          fi
+          cat "$LOG"
 
       - name: Set up Bun
         if: inputs.bun_manifest != ''
@@ -631,7 +644,20 @@ jobs:
             echo "::error::sdkmanager not found; cannot accept Android SDK licenses"
             exit 1
           fi
-          yes | "$SDKMANAGER" --licenses >"${RUNNER_TEMP:-/tmp}/sdkmanager-licenses.log"
+          LOG="${RUNNER_TEMP:-/tmp}/sdkmanager-licenses.log"
+          # Bounded prompts: `yes` dies with EPIPE ("yes: standard output:
+          # Broken pipe") once sdkmanager closes stdin and exits, and pipefail
+          # then lets the writer's death mask a successful acceptance (observed
+          # in the 27.1.0 dry-runs: acceptance ran, the step failed). A few
+          # hundred printf bytes fit in the pipe buffer, so the writer always
+          # exits 0 and sdkmanager's status is the step's verdict. The log is
+          # replayed either way so a real sdkmanager failure is visible.
+          if printf 'y\n%.0s' {1..200} | "$SDKMANAGER" --licenses >"$LOG" 2>&1; then
+            echo "sdkmanager --licenses succeeded; output:"
+          else
+            echo "::error::sdkmanager --licenses failed; output:"
+          fi
+          cat "$LOG"
 
       - name: Set up Bun
         if: inputs.bun_manifest != ''
