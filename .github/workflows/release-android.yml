@@ -456,6 +456,26 @@ jobs:
           validate-wrappers: false
           allow-snapshot-wrappers: true
 
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          # AGP auto-installs SDK components newer than the runner image
+          # (build-tools RCs among them); the auto-install only runs when the
+          # licenses are accepted inside $ANDROID_HOME. GitLab's build images
+          # carry accepted licenses; the GH-hosted image does not for
+          # components past its snapshot, and the build then dies in task
+          # dependency resolution with "licences have not been accepted".
+          SDKMANAGER="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found; cannot accept Android SDK licenses"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >"${RUNNER_TEMP:-/tmp}/sdkmanager-licenses.log"
+
       - name: Set up Bun
         if: inputs.bun_manifest != ''
         shell: bash
@@ -592,6 +612,26 @@ jobs:
         with:
           validate-wrappers: false
           allow-snapshot-wrappers: true
+
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          # AGP auto-installs SDK components newer than the runner image
+          # (build-tools RCs among them); the auto-install only runs when the
+          # licenses are accepted inside $ANDROID_HOME. GitLab's build images
+          # carry accepted licenses; the GH-hosted image does not for
+          # components past its snapshot, and the build then dies in task
+          # dependency resolution with "licences have not been accepted".
+          SDKMANAGER="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(command -v sdkmanager || true)"
+          fi
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found; cannot accept Android SDK licenses"
+            exit 1
+          fi
+          yes | "$SDKMANAGER" --licenses >"${RUNNER_TEMP:-/tmp}/sdkmanager-licenses.log"
 
       - name: Set up Bun
         if: inputs.bun_manifest != ''
