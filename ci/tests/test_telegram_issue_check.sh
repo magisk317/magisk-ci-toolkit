@@ -52,6 +52,9 @@ MD
 export PATH="$work/bin:$PATH"
 export CURL_STUB_LOG="$work/curl.log"
 : > "$CURL_STUB_LOG"
+# The legacy cases below pin the lenient contract regardless of the CI
+# variable of the shell that happens to run this test suite.
+export MAGISK_RELEASE_ISSUE_LINK_STRICT=off
 
 # 1) OK + WARN paths over a GitHub base, exit 0 regardless of warnings.
 out="$(GITHUB_TOKEN=stub-token python3 "$checker" --changelog "$changelog" --tag v1.1.5 \
@@ -121,5 +124,60 @@ out="$(env -u CI_PROJECT_URL -u MAGISK_TELEGRAM_ISSUE_BASE -u MAGISK_ANDROID_REL
   -u MAGISK_TELEGRAM_ISSUE_LINKS python3 "$checker" --changelog "$changelog" --tag v1.3.0)"
 printf '%s\n' "$out" | grep -q '^WARN: #301 has no issue base, mapping or CI_PROJECT_URL' \
   || { echo "FAIL: unresolved token should warn: $out" >&2; exit 1; }
+
+# 8) Strict on: a 404 becomes a DEAD verdict and fails the run (exit 1).
+cat > "$changelog" <<'MD'
+## [v2.0.0] - 2026-12-01
+- `[fix]` broken thing. #274 #275
+MD
+set +e
+out="$(env MAGISK_RELEASE_ISSUE_LINK_STRICT=1 GITHUB_TOKEN=stub-token python3 "$checker" \
+  --changelog "$changelog" --tag v2.0.0 \
+  --issue-base 'https://github.com/example/demo' --timeout 1)"
+rc=$?
+set -e
+[[ $rc -eq 1 ]] || { echo "FAIL: strict 404 must exit 1, got $rc: $out" >&2; exit 1; }
+printf '%s\n' "$out" | grep -q '^DEAD: #275 -> https://github.com/example/demo/issues/275: not found on GitHub$' \
+  || { echo "FAIL: strict mode must print a DEAD verdict: $out" >&2; exit 1; }
+printf '%s\n' "$out" | grep -q '^Issue-link check: 1 ok, 1 warnings, 0 skipped (strict: 1 dead)$' \
+  || { echo "FAIL: strict summary missing: $out" >&2; exit 1; }
+
+# 9) Auto strictness: CI=true alone trips the gate (no explicit env needed).
+set +e
+out="$(env -u MAGISK_RELEASE_ISSUE_LINK_STRICT CI=true GITHUB_TOKEN=stub-token python3 "$checker" \
+  --changelog "$changelog" --tag v2.0.0 \
+  --issue-base 'https://github.com/example/demo' --timeout 1)"
+rc=$?
+set -e
+[[ $rc -eq 1 ]] || { echo "FAIL: CI auto-strict must exit 1, got $rc: $out" >&2; exit 1; }
+
+# 10) Strict never blocks on UNVERIFIED: no token -> 000 -> exit 0.
+set +e
+out="$(env -u MAGISK_RELEASE_ISSUE_LINK_STRICT \
+  -u GITHUB_TOKEN -u GITHUB_PAT -u GITHUB_RELEASE_TOKEN -u GH_TOKEN \
+  CI=true python3 "$checker" \
+  --changelog "$changelog" --tag v2.0.0 \
+  --issue-base 'https://github.com/example/demo' --timeout 1)"
+rc=$?
+set -e
+[[ $rc -eq 0 ]] || { echo "FAIL: unverifiable must not fail strict, got $rc: $out" >&2; exit 1; }
+printf '%s\n' "$out" | grep -q 'unreachable (no token or network)' \
+  || { echo "FAIL: expected unverifiable WARN: $out" >&2; exit 1; }
+
+# 11) Precedence: the CLI flag outranks the environment; lenient env outranks CI.
+set +e
+out="$(env MAGISK_RELEASE_ISSUE_LINK_STRICT=1 GITHUB_TOKEN=stub-token python3 "$checker" \
+  --changelog "$changelog" --tag v2.0.0 --strict off \
+  --issue-base 'https://github.com/example/demo' --timeout 1)"
+rc=$?
+set -e
+[[ $rc -eq 0 ]] || { echo "FAIL: --strict off must outrank strict env, got $rc: $out" >&2; exit 1; }
+set +e
+out="$(env CI=true MAGISK_RELEASE_ISSUE_LINK_STRICT=0 GITHUB_TOKEN=stub-token python3 "$checker" \
+  --changelog "$changelog" --tag v2.0.0 \
+  --issue-base 'https://github.com/example/demo' --timeout 1)"
+rc=$?
+set -e
+[[ $rc -eq 0 ]] || { echo "FAIL: strict env must outrank CI auto, got $rc: $out" >&2; exit 1; }
 
 echo 'Telegram issue-link checker tests passed'

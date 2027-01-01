@@ -624,12 +624,15 @@ except Exception: pass' >&2
   return 1
 }
 
-# Warning-only companion to the Telegram release-notes renderer: every bare #N
+# Issue-link companion to the Telegram release-notes renderer: every bare #N
 # in the tag's changelog section must resolve through the same ladder the
-# renderer uses (explicit map > issue base > CI project URL) and, when the
-# network allows it, must exist on its host. Network, token and tooling
-# problems degrade to SKIP/WARN; the check never fails the guard — a dead
-# issue link must not block shipping.
+# renderer uses (explicit map > issue base > CI project URL) and must exist on
+# its host. Lenient outside CI (WARN only — the local environment cannot see
+# the CI-side resolution ladder, so strictness would misfire there); strict
+# inside CI, where this guard job turns red early and the telegram release job
+# enforces the same verdict before any announcement is sent. Network, token
+# and tooling problems stay UNVERIFIED/WARN and never block. Override:
+# MAGISK_RELEASE_ISSUE_LINK_STRICT=0 (downgrade) / =1 (force strict).
 check_issue_links() {
   local root_dir="$1"
   local tag_name="${2:-}"
@@ -656,14 +659,18 @@ check_issue_links() {
     echo "SKIP: issue-link check has no changelog to scan"
     return 0
   fi
-  # The checker itself is warning-only and always exits 0; the guard on the
-  # caller side only tolerates unexpected failures as well.
-  python3 "$script" \
+  # The checker decides strictness itself (CLI flag feeds the auto ladder);
+  # outside CI it still always exits 0, so the propagation below only bites
+  # where the resolution ladder matches the renderer's.
+  if ! python3 "$script" \
     --changelog "${root_dir}/${MAGISK_RELEASE_CHANGELOG_FILE:-docs/CHANGELOG.md}" \
     --tag "$issue_tag" \
     --project-url "${CI_PROJECT_URL:-}" \
     --issue-links "${MAGISK_TELEGRAM_ISSUE_LINKS:-}" \
-    --timeout 8 || true
+    --timeout 8 --strict "${MAGISK_RELEASE_ISSUE_LINK_STRICT:-auto}"; then
+    echo "FAIL: issue-link strict gate tripped (confirmed-dead or unresolvable issue reference in the release section). Fix the changelog reference or pin MAGISK_TELEGRAM_ISSUE_LINKS." >&2
+    return 1
+  fi
 }
 
 
@@ -694,8 +701,8 @@ check_release_guard() {
   if [[ "${MAGISK_RELEASE_REQUIRE_TOOLKIT_PIN:-true}" == true ]]; then check_toolkit_pin "$root_dir" || fail=1; fi
   if [[ "${MAGISK_RELEASE_REQUIRE_WRAPPER_SHA:-true}" == true ]]; then check_gradle_wrapper_sha "$root_dir" || fail=1; fi
   if [[ "${MAGISK_RELEASE_REQUIRE_CI_LINT:-true}" == true ]]; then check_gitlab_ci_lint "$root_dir" || fail=1; fi
-  # Warning-only (never contributes to fail): see check_issue_links above.
-  check_issue_links "$root_dir" "$tag_name"
+  # Lenient outside CI, strict inside CI: see check_issue_links above.
+  if [[ "${MAGISK_RELEASE_REQUIRE_ISSUE_LINKS:-true}" == true ]]; then check_issue_links "$root_dir" "$tag_name" || fail=1; fi
 
   # Play listing metadata is optional and declared per project in the policy.
   if [[ -n "${MAGISK_RELEASE_WHATSNEW_LOCALES:-}" ]]; then

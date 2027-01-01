@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
-"""Warning-only existence check for issue references in a release section.
+"""Existence check for issue references in a release section.
 
 The Telegram release notes link bare ``#N`` tokens through the renderer's
 resolution ladder (explicit map > issue base > CI project URL). This tool
-re-runs that ladder for the tag's changelog section and, when the network
-allows it, verifies each resolved URL actually exists on its host. It always
-exits 0: a dead or unresolvable link is reported as WARN, never as a release
-blocker — the guard calls this purely for visibility.
+re-runs that ladder for the tag's changelog section and probes each resolved
+URL on its host (see issue_probe).
+
+Strictness ladder (CLI flag > environment > auto): outside CI — or with
+MAGISK_RELEASE_ISSUE_LINK_STRICT=0/off — the tool always exits 0 and reports
+dead links as WARN for visibility. Inside CI (auto) a reference the host
+confirms DEAD, or one that no base or mapping can resolve, fails the run with
+a DEAD verdict: a dead issue link in a release announcement is a content
+defect, not an infrastructure hiccup. Network, token and rate-limit problems
+stay UNVERIFIED/WARN and never fail, in either mode.
 """
 from __future__ import annotations
 
 import argparse
 import os
 import re
-import subprocess
 import sys
-from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from telegram_issue_links import (  # noqa: E402
@@ -25,8 +29,15 @@ from telegram_issue_links import (  # noqa: E402
     parse_issue_map,
     resolve_issue_url,
 )
-
-GITHUB_TOKEN_VARS = ("GITHUB_TOKEN", "GITHUB_PAT", "GITHUB_RELEASE_TOKEN", "GH_TOKEN")
+from issue_probe import (  # noqa: E402,F401
+    check_gitlab,
+    check_github,
+    check_url,
+    curl_status,
+    github_api_token,
+    gitlab_auth_headers,
+    resolve_strict_mode,
+)
 
 
 def extract_section(text: str, tag: str) -> str | None:
@@ -39,94 +50,6 @@ def extract_section(text: str, tag: str) -> str | None:
     return rest[: nxt.start()] if nxt else rest
 
 
-def github_api_token() -> str:
-    for name in GITHUB_TOKEN_VARS:
-        value = os.environ.get(name, "").strip()
-        if value:
-            return value
-    return ""
-
-
-def gitlab_auth_headers() -> list[str]:
-    token = os.environ.get("GITLAB_TOKEN", "").strip()
-    if token:
-        return ["--header", f"PRIVATE-TOKEN: {token}"]
-    job_token = os.environ.get("CI_JOB_TOKEN", "").strip()
-    if job_token:
-        return ["--header", f"JOB-TOKEN: {job_token}"]
-    return []
-
-
-def curl_status(url: str, headers: list[str], timeout: int) -> str:
-    try:
-        result = subprocess.run(
-            ["curl", "-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", str(timeout), *headers, url],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=timeout + 5,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return "000"
-    return result.stdout.strip() or "000"
-
-
-def check_github(url: str, timeout: int) -> tuple[str, str]:
-    parsed = urlparse(url)
-    match = re.fullmatch(r"/([^/]+)/([^/]+?)(?:\.git)?/issues/([0-9]+)", parsed.path)
-    if not match:
-        return "WARN", f"#-url is not a GitHub issue URL: {url}"
-    owner, repo, issue = match.groups()
-    api = f"https://api.github.com/repos/{owner}/{repo}/issues/{issue}"
-    headers = ["--header", "Accept: application/vnd.github+json"]
-    token = github_api_token()
-    if token:
-        headers += ["--header", f"Authorization: Bearer {token}"]
-    status = curl_status(api, headers, timeout)
-    if status.startswith("2"):
-        return "OK", ""
-    if status == "404":
-        return "WARN", "not found on GitHub"
-    if status == "410":
-        return "WARN", "GitHub returned 410 (issues/PRs disabled); existence unverifiable"
-    if status == "000":
-        return "WARN", f"GitHub API unreachable (no token or network); skipped after {timeout}s"
-    return "WARN", f"GitHub API returned HTTP {status}"
-
-
-def check_gitlab(url: str, timeout: int) -> tuple[str, str]:
-    parsed = urlparse(url)
-    match = re.fullmatch(r"/(.+)/-/issues/([0-9]+)", parsed.path)
-    if not match:
-        return "WARN", f"#-url is not a GitLab issue URL: {url}"
-    project_path, issue = match.groups()
-    api_base = os.environ.get("CI_API_V4_URL", "").strip()
-    if not api_base or urlparse(api_base).netloc != parsed.netloc:
-        api_base = f"{parsed.scheme}://{parsed.netloc}/api/v4"
-    encoded = project_path.replace("/", "%2F")
-    api = f"{api_base}/projects/{encoded}/issues/{issue}"
-    status = curl_status(api, gitlab_auth_headers(), timeout)
-    if status.startswith("2"):
-        return "OK", ""
-    if status in ("401", "403"):
-        return "WARN", f"GitLab API rejected the available token (HTTP {status})"
-    if status == "404":
-        return "WARN", "not found in the GitLab project (or token cannot see it)"
-    if status == "000":
-        return "WARN", f"GitLab API unreachable; skipped after {timeout}s"
-    return "WARN", f"GitLab API returned HTTP {status}"
-
-
-def check_url(url: str, timeout: int) -> tuple[str, str]:
-    host = urlparse(url).netloc
-    if host == "github.com":
-        return check_github(url, timeout)
-    api_base = os.environ.get("CI_API_V4_URL", "").strip()
-    if host == "gitlab.com" or (api_base and urlparse(api_base).netloc == host):
-        return check_gitlab(url, timeout)
-    return "WARN", "unknown issue host; skipped"
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--changelog", required=True)
@@ -136,7 +59,14 @@ def main() -> int:
     parser.add_argument("--issue-base", default="")
     parser.add_argument("--timeout", type=int, default=8)
     parser.add_argument("--max-checks", type=int, default=40)
+    parser.add_argument("--strict",
+                        choices=("auto", "on", "off", "1", "0", "true", "false", "yes", "no"),
+                        default="auto",
+                        help="fail (exit 1) on confirmed-dead or unresolvable references; "
+                             "auto = strict inside CI, lenient outside (env: "
+                             "MAGISK_RELEASE_ISSUE_LINK_STRICT=0|1)")
     args = parser.parse_args()
+    strict = resolve_strict_mode(args.strict, "MAGISK_RELEASE_ISSUE_LINK_STRICT")
 
     try:
         issue_map = parse_issue_map(args.issue_links)
@@ -159,26 +89,36 @@ def main() -> int:
             print("PASS: issue-link check: no issue references in the release section")
             return 0
 
-        ok = warns = skips = 0
+        ok = warns = skips = dead = 0
         capped = tokens[: args.max_checks]
         for issue in capped:
             url = resolve_issue_url(issue, issue_map, issue_base, args.project_url)
             if url is None:
                 warns += 1
-                print(f"WARN: #{issue} has no issue base, mapping or CI_PROJECT_URL to resolve against")
+                dead += 1
+                verdict = "DEAD" if strict else "WARN"
+                print(f"{verdict}: #{issue} has no issue base, mapping or CI_PROJECT_URL to resolve against")
                 continue
             verdict, detail = check_url(url, args.timeout)
             if verdict == "OK":
                 ok += 1
                 print(f"OK: #{issue} -> {url}")
+            elif verdict == "DEAD":
+                warns += 1
+                dead += 1
+                label = "DEAD" if strict else "WARN"
+                print(f"{label}: #{issue} -> {url}: {detail}")
             else:
                 warns += 1
                 print(f"WARN: #{issue} -> {url}: {detail}")
         for issue in tokens[args.max_checks :]:
             skips += 1
             print(f"WARN: #{issue} not checked (--max-checks {args.max_checks} reached)")
+        if strict:
+            print(f"Issue-link check: {ok} ok, {warns} warnings, {skips} skipped (strict: {dead} dead)")
+            return 1 if dead else 0
         print(f"Issue-link check: {ok} ok, {warns} warnings, {skips} skipped (non-blocking)")
-    except Exception as exc:  # noqa: BLE001 — the check must never break a release
+    except Exception as exc:  # noqa: BLE001 — a broken checker must never break a release
         print(f"WARN: issue-link check aborted: {exc}")
     return 0
 

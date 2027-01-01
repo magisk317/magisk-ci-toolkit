@@ -380,9 +380,10 @@ set -e
   echo "FAIL: unexpected guard output: $on_out" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
-# 11. The issue-link check rides along in the guard but is warning-only: it
-#     reports through the renderer's resolution ladder and never flips the
-#     guard's verdict.
+# 11. The issue-link check rides along in the guard through the renderer's
+#     resolution ladder: lenient (warning-only) by default and outside CI,
+#     strict inside CI or when MAGISK_RELEASE_ISSUE_LINK_STRICT forces it,
+#     where a confirmed-dead reference flips the guard's verdict.
 # ---------------------------------------------------------------------------
 repo_issue="$tmp_dir/repo-issue"
 make_repo "$repo_issue" "$(base_policy)"
@@ -418,18 +419,42 @@ cat > "$repo_issue/docs/CHANGELOG.md" <<'MD'
 
 - 版本：`versionCode 330` · `versionName 3.3.0`
 MD
-out_issue="$(PATH="$tmp_dir/stubbin:$PATH" MAGISK_ANDROID_RELEASE_GITHUB_REPOSITORY=example/demo \
-  check_issue_links "$repo_issue" v3.3.1 2>&1)"
+out_issue="$(PATH="$tmp_dir/stubbin:$PATH" MAGISK_RELEASE_ISSUE_LINK_STRICT=off \
+  MAGISK_ANDROID_RELEASE_GITHUB_REPOSITORY=example/demo check_issue_links "$repo_issue" v3.3.1 2>&1)"
 [[ "$out_issue" == *"WARN: #301 -> https://github.com/example/demo/issues/301: not found on GitHub"* ]] || {
   echo "FAIL: issue-link warn path: $out_issue" >&2; exit 1
 }
-out_issue="$(PATH="$tmp_dir/stubbin:$PATH" MAGISK_ANDROID_RELEASE_GITHUB_REPOSITORY=example/demo \
-  check_release_guard "$repo_issue" v3.3.1 2>&1)"
+out_issue="$(PATH="$tmp_dir/stubbin:$PATH" MAGISK_RELEASE_ISSUE_LINK_STRICT=off \
+  MAGISK_ANDROID_RELEASE_GITHUB_REPOSITORY=example/demo check_release_guard "$repo_issue" v3.3.1 2>&1)"
 [[ "$out_issue" == *"WARN: #301"* ]] || {
   echo "FAIL: issue-link warning missing from the guard run: $out_issue" >&2; exit 1
 }
 [[ "$out_issue" == *"Release guard passed"* ]] || {
   echo "FAIL: issue-link warnings must not fail the guard: $out_issue" >&2; exit 1
+}
+
+# Strict on: the same fixture flips the guard, loudly, and the
+# MAGISK_RELEASE_REQUIRE_ISSUE_LINKS kill switch can still take the check out.
+set +e
+out_issue_strict="$(PATH="$tmp_dir/stubbin:$PATH" MAGISK_RELEASE_ISSUE_LINK_STRICT=1 \
+  MAGISK_ANDROID_RELEASE_GITHUB_REPOSITORY=example/demo \
+  check_release_guard "$repo_issue" v3.3.1 2>&1)"
+rc_issue_strict=$?
+set -e
+(( rc_issue_strict != 0 )) || {
+  echo "FAIL: strict guard must fail on a confirmed-dead reference" >&2; exit 1
+}
+[[ "$out_issue_strict" == *"DEAD: #301"* ]] || {
+  echo "FAIL: strict verdict line missing: $out_issue_strict" >&2; exit 1
+}
+[[ "$out_issue_strict" == *"issue-link strict gate tripped"* ]] || {
+  echo "FAIL: guard FAIL attribution missing: $out_issue_strict" >&2; exit 1
+}
+out_issue_off="$(MAGISK_RELEASE_REQUIRE_ISSUE_LINKS=false PATH="$tmp_dir/stubbin:$PATH" \
+  MAGISK_RELEASE_ISSUE_LINK_STRICT=1 MAGISK_ANDROID_RELEASE_GITHUB_REPOSITORY=example/demo \
+  check_release_guard "$repo_issue" v3.3.1 2>&1)"
+[[ "$out_issue_off" == *"Release guard passed"* ]] || {
+  echo "FAIL: kill switch must take the issue-link check out: $out_issue_off" >&2; exit 1
 }
 
 # No changelog surface: SKIP, not noise.

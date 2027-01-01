@@ -1352,10 +1352,14 @@
       fi
       if [ -n "$release_notes_content" ]; then
         if [ -x "${MAGISK_CI_TOOLKIT_DIR:-}/ci/telegram_issue_links.py" ] && command -v python3 >/dev/null 2>&1; then
-          release_notes_content="$(printf '%s' "$release_notes_content" | \
+          if ! release_notes_content="$(printf '%s' "$release_notes_content" | \
             python3 "$MAGISK_CI_TOOLKIT_DIR/ci/telegram_issue_links.py" \
               --project-url "${CI_PROJECT_URL:-}" \
-              --issue-links "${MAGISK_TELEGRAM_ISSUE_LINKS:-}")"
+              --issue-links "${MAGISK_TELEGRAM_ISSUE_LINKS:-}" \
+              --verify --strict "${MAGISK_TELEGRAM_ISSUE_STRICT:-auto}")"; then
+            echo "::error::telegram issue-link gate: a #N reference in the release notes resolved to a confirmed-dead issue link (see ISSUE-LINK-DEAD lines above). Nothing was sent. Fix the changelog reference or pin it in MAGISK_TELEGRAM_ISSUE_LINKS; MAGISK_TELEGRAM_ISSUE_STRICT=0 downgrades dead links to plain text instead of failing the announcement." >&2
+            exit 1
+          fi
         else
           release_notes_content="$(telegram_html_escape "$release_notes_content")"
         fi

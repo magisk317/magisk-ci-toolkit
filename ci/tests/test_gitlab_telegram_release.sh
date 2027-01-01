@@ -91,6 +91,24 @@ curl() {
 }
 export -f curl
 
+# PATH-level shim for the python issue-link probes: the bash function above
+# only catches the release script's own Telegram calls, while
+# telegram_issue_links.py resolves curl through PATH. Every probed issue API
+# URL answers 200 ("exists") so the template contract assertions below keep
+# seeing hyperlinks instead of strict-mode downgrades.
+mkdir -p "$tmp_dir/probebin"
+cat > "$tmp_dir/probebin/curl" <<'PROBE'
+#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in
+    *"/issues/"*) printf "200"; exit 0 ;;
+  esac
+done
+printf "000"
+PROBE
+chmod +x "$tmp_dir/probebin/curl"
+export PATH="$tmp_dir/probebin:$PATH"
+
 # Runs the release script with the baseline environment plus any extra
 # assignments passed as arguments, then echoes the captured curl arguments.
 run_release() {
