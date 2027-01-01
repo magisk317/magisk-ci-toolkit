@@ -677,6 +677,33 @@ check_issue_links() {
     echo "SKIP: issue-link check has no changelog to scan"
     return 0
   fi
+  # The declarations feed the resolution ladder (explicit map > base > CI
+  # project URL). The GitHub release leg runs this same guard without GitLab's
+  # variable injection -- env and CI_PROJECT_URL are both empty there -- so a
+  # repo that declared its issue base for the Telegram renderer would still
+  # watch every bare #N judged DEAD. When env leaves a key empty, read the
+  # declarations out of the checkout's .gitlab-ci.yml top-level variables so
+  # one declaration reaches both hosts; the injected env wins per key.
+  local issue_base="${MAGISK_TELEGRAM_ISSUE_BASE:-}"
+  local issue_links="${MAGISK_TELEGRAM_ISSUE_LINKS:-}"
+  if [[ -z "$issue_base" || -z "$issue_links" ]]; then
+    local ci_file="$root_dir/.gitlab-ci.yml"
+    local vars_script="${toolkit_dir}/ci/gitlab_ci_vars.py"
+    if [[ -f "$ci_file" && -f "$vars_script" ]]; then
+      local decl_key decl_value
+      while IFS='=' read -r decl_key decl_value; do
+        if [[ "$decl_key" == "MAGISK_TELEGRAM_ISSUE_BASE" && -z "$issue_base" ]]; then
+          issue_base="$decl_value"
+        elif [[ "$decl_key" == "MAGISK_TELEGRAM_ISSUE_LINKS" && -z "$issue_links" ]]; then
+          issue_links="$decl_value"
+        fi
+      done < <(python3 "$vars_script" --file "$ci_file" \
+        --key MAGISK_TELEGRAM_ISSUE_BASE --key MAGISK_TELEGRAM_ISSUE_LINKS)
+      if [[ -n "$issue_base" || -n "$issue_links" ]]; then
+        echo "note: issue-link declarations read from $ci_file"
+      fi
+    fi
+  fi
   # The checker decides strictness itself (CLI flag feeds the auto ladder);
   # outside CI it still always exits 0, so the propagation below only bites
   # where the resolution ladder matches the renderer's.
@@ -684,7 +711,8 @@ check_issue_links() {
     --changelog "${root_dir}/${MAGISK_RELEASE_CHANGELOG_FILE:-docs/CHANGELOG.md}" \
     --tag "$issue_tag" \
     --project-url "${CI_PROJECT_URL:-}" \
-    --issue-links "${MAGISK_TELEGRAM_ISSUE_LINKS:-}" \
+    --issue-base "$issue_base" \
+    --issue-links "$issue_links" \
     --timeout 8 --strict "${MAGISK_RELEASE_ISSUE_LINK_STRICT:-auto}"; then
     echo "FAIL: issue-link strict gate tripped (confirmed-dead, unresolvable, or both-trackers-ambiguous issue reference in the release section). Fix the changelog reference, pin MAGISK_TELEGRAM_ISSUE_LINKS / declare MAGISK_TELEGRAM_ISSUE_BASE, or accept ambiguity with MAGISK_RELEASE_ISSUE_LINK_ALLOW_AMBIGUOUS=1." >&2
     return 1

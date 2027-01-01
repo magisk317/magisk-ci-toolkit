@@ -467,6 +467,86 @@ out_issue="$(check_issue_links "$repo_bare" v3.3.1 2>&1)"
 }
 
 # ---------------------------------------------------------------------------
+# 11c. Declaration delivery: the GitHub release leg runs this guard without
+#      GitLab's variable injection, so when env leaves the keys empty the
+#      declarations must be read out of the checkout's .gitlab-ci.yml; where
+#      injection happened, env still wins per key. A probe-recording curl
+#      stub proves which URL the checker was actually pointed at.
+# ---------------------------------------------------------------------------
+rec_probe_log="$state_dir/probed-urls"
+mkdir -p "$tmp_dir/recstub"
+# Unquoted heredoc on purpose: $rec_probe_log is baked in now, everything
+# escaped stays for the stub to evaluate at call time.
+cat > "$tmp_dir/recstub/curl" <<STUB
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  case "\$arg" in
+    http*)
+      printf '%s\n' "\$arg" >> "$rec_probe_log"
+      case "\$arg" in
+        *declared-project*|*pinned-target*|*env-project*) printf '200' ;;
+        *) printf '404' ;;
+      esac
+      exit 0 ;;
+  esac
+done
+printf '000'
+STUB
+chmod +x "$tmp_dir/recstub/curl"
+
+unset MAGISK_TELEGRAM_ISSUE_BASE MAGISK_TELEGRAM_ISSUE_LINKS
+unset MAGISK_ANDROID_RELEASE_GITHUB_REPOSITORY
+
+cat > "$repo_issue/.gitlab-ci.yml" <<'YML'
+variables:
+  MAGISK_TELEGRAM_ISSUE_BASE: "https://gitlab.com/example/declared-project"
+YML
+: > "$rec_probe_log"
+out_issue="$(PATH="$tmp_dir/recstub:$PATH" MAGISK_RELEASE_ISSUE_LINK_STRICT=1 \
+  check_issue_links "$repo_issue" v3.3.1 2>&1)" || {
+  echo "FAIL: base declared only in .gitlab-ci.yml must satisfy strict: $out_issue" >&2; exit 1; }
+[[ "$out_issue" == *"issue-link declarations read from"* ]] || {
+  echo "FAIL: file fallback not announced: $out_issue" >&2; exit 1; }
+[[ "$out_issue" == *"OK: #301 -> https://gitlab.com/example/declared-project/-/issues/301"* ]] || {
+  echo "FAIL: declared base not used for resolution: $out_issue" >&2; exit 1; }
+# The probe goes out as the tracker's API URL (the probe module rewrites web
+# URLs), so that is what the recorder sees.
+grep -q 'gitlab.com/api/v4/projects/example%2Fdeclared-project/issues/301' "$rec_probe_log" || {
+  echo "FAIL: checker probed the wrong URL: $(cat "$rec_probe_log")" >&2; exit 1; }
+
+# A number pinned in the file skips the base ladder and is probed at the
+# pinned target instead.
+cat > "$repo_issue/.gitlab-ci.yml" <<'YML'
+variables:
+  MAGISK_TELEGRAM_ISSUE_LINKS: "301=https://gitlab.com/example/pinned-target/-/issues/301"
+YML
+: > "$rec_probe_log"
+out_issue="$(PATH="$tmp_dir/recstub:$PATH" MAGISK_RELEASE_ISSUE_LINK_STRICT=1 \
+  check_issue_links "$repo_issue" v3.3.1 2>&1)" || {
+  echo "FAIL: pin declared only in .gitlab-ci.yml must satisfy strict: $out_issue" >&2; exit 1; }
+[[ "$out_issue" == *"OK: #301 -> https://gitlab.com/example/pinned-target/-/issues/301"* ]] || {
+  echo "FAIL: declared pin not used for resolution: $out_issue" >&2; exit 1; }
+grep -q 'gitlab.com/api/v4/projects/example%2Fpinned-target/issues/301' "$rec_probe_log" || {
+  echo "FAIL: pinned URL not probed: $(cat "$rec_probe_log")" >&2; exit 1; }
+
+# The injected environment wins per key: with the base set in env the file's
+# base must not be consulted, so the probe goes to the env URL only.
+cat > "$repo_issue/.gitlab-ci.yml" <<'YML'
+variables:
+  MAGISK_TELEGRAM_ISSUE_BASE: "https://gitlab.com/example/declared-project"
+YML
+: > "$rec_probe_log"
+out_issue="$(PATH="$tmp_dir/recstub:$PATH" MAGISK_RELEASE_ISSUE_LINK_STRICT=1 \
+  MAGISK_TELEGRAM_ISSUE_BASE=https://gitlab.com/example/env-project \
+  check_issue_links "$repo_issue" v3.3.1 2>&1)" || true
+grep -q 'gitlab.com/api/v4/projects/example%2Fenv-project/issues/301' "$rec_probe_log" || {
+  echo "FAIL: env base was not the one probed: $(cat "$rec_probe_log")" >&2; exit 1; }
+if grep -q 'example%2Fdeclared-project' "$rec_probe_log"; then
+  echo "FAIL: file base leaked while env declared a base: $(cat "$rec_probe_log")" >&2; exit 1
+fi
+rm -f "$repo_issue/.gitlab-ci.yml"
+
+# ---------------------------------------------------------------------------
 # 15. Preflight shape gates (27.1.0 lessons): the released changelog section
 #     must be dated, every whatsnew must mention the shipped version, and the
 #     tag tip must be the finalize commit. The shared fixtures are not git

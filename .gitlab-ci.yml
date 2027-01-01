@@ -102,6 +102,7 @@ shell:test:
       ci/tests/test_resolve_git_checkout.sh
       ci/tests/test_cross_repo_twin_files.sh
       ci/tests/test_verify_test_task_mapping.sh
+      ci/tests/test_gitlab_ci_vars.sh
       ci/verify_toolkit_pin.sh
       ci/git_hooks/verify_consumer_toolkit_pin.sh
       ci/tests/test_verify_toolkit_pin.sh
@@ -136,6 +137,7 @@ shell:test:
     - bash ci/tests/test_gitlab_telegram_release.sh
     - bash ci/tests/test_telegram_issue_links.sh
     - bash ci/tests/test_telegram_issue_check.sh
+    - bash ci/tests/test_gitlab_ci_vars.sh
     - bash ci/tests/test_telegram_send_image_list.sh
     - bash ci/tests/test_telegram_pin.sh
     - bash ci/tests/test_linux_release_template.sh
