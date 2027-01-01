@@ -172,12 +172,16 @@
     when: always
     expire_in: 30 days
     paths:
+      # Only globs the assemble task graph can actually produce. Native debug
+      # symbol ZIPs are packaged by *bundle* tasks exclusively (verified on the
+      # 27.1.0 pipelines: every APK job warned "no matching files" here while
+      # the AAB jobs with native code matched), and the release legs run no
+      # tests by design. Carrying the three dead globs only adds runner
+      # WARNING noise; a repo that stages extra artifact shapes overrides
+      # artifacts wholesale (see MiPushFramework's android:release:apk).
       - "*/build/outputs/apk/**/release/*.apk"
       - "*/build/outputs/apk/**/debug/*.apk"
       - "*/build/outputs/mapping/**/mapping.txt"
-      - "*/build/outputs/native-debug-symbols/**/*.zip"
-      - "*/build/test-results/**"
-      - "*/build/reports/tests/**"
       - play-release.env
 
 .magisk_android_release_aab:
@@ -257,6 +261,10 @@
     when: always
     expire_in: 30 days
     paths:
+      # The native-debug-symbols glob stays here on purpose: bundle tasks are
+      # the one task family that produces the symbols ZIP, and publish_play
+      # uploads it to Play when the app has native code (repos without native
+      # code keep one honest "no matching files" warning on this leg).
       - "*/build/outputs/bundle/**/*.aab"
       - "*/build/outputs/mapping/**/mapping.txt"
       - "*/build/outputs/native-debug-symbols/**/*.zip"
