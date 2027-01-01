@@ -668,7 +668,7 @@ check_issue_links() {
     --project-url "${CI_PROJECT_URL:-}" \
     --issue-links "${MAGISK_TELEGRAM_ISSUE_LINKS:-}" \
     --timeout 8 --strict "${MAGISK_RELEASE_ISSUE_LINK_STRICT:-auto}"; then
-    echo "FAIL: issue-link strict gate tripped (confirmed-dead or unresolvable issue reference in the release section). Fix the changelog reference or pin MAGISK_TELEGRAM_ISSUE_LINKS." >&2
+    echo "FAIL: issue-link strict gate tripped (confirmed-dead, unresolvable, or both-trackers-ambiguous issue reference in the release section). Fix the changelog reference, pin MAGISK_TELEGRAM_ISSUE_LINKS / declare MAGISK_TELEGRAM_ISSUE_BASE, or accept ambiguity with MAGISK_RELEASE_ISSUE_LINK_ALLOW_AMBIGUOUS=1." >&2
     return 1
   fi
 }

@@ -139,7 +139,7 @@ set -e
 [[ $rc -eq 1 ]] || { echo "FAIL: strict 404 must exit 1, got $rc: $out" >&2; exit 1; }
 printf '%s\n' "$out" | grep -q '^DEAD: #275 -> https://github.com/example/demo/issues/275: not found on GitHub$' \
   || { echo "FAIL: strict mode must print a DEAD verdict: $out" >&2; exit 1; }
-printf '%s\n' "$out" | grep -q '^Issue-link check: 1 ok, 1 warnings, 0 skipped (strict: 1 dead)$' \
+printf '%s\n' "$out" | grep -q '^Issue-link check: 1 ok, 1 warnings, 0 skipped (strict: 1 dead, 0 ambiguous)$' \
   || { echo "FAIL: strict summary missing: $out" >&2; exit 1; }
 
 # 9) Auto strictness: CI=true alone trips the gate (no explicit env needed).
@@ -195,13 +195,41 @@ printf '%s\n' "$out" | grep -q '^WARN: #274 exists on both trackers; rendered ht
 printf '%s\n' "$out" | grep -q '^Issue-link check: 1 ok, 1 warnings, 0 skipped (non-blocking)$' \
   || { echo "FAIL: ambiguity must count as one warning: $out" >&2; exit 1; }
 set +e
-out="$(env -u MAGISK_TELEGRAM_ISSUE_BASE -u MAGISK_RELEASE_ISSUE_LINK_STRICT CI=true \
+out="$(env -u MAGISK_TELEGRAM_ISSUE_BASE -u MAGISK_RELEASE_ISSUE_LINK_STRICT \
+  -u MAGISK_RELEASE_ISSUE_LINK_ALLOW_AMBIGUOUS CI=true \
   MAGISK_ANDROID_RELEASE_GITHUB_REPOSITORY=example/demo \
   GITHUB_TOKEN=stub-token python3 "$checker" --changelog "$changelog" --tag v2.1.0 \
   --project-url 'https://gitlab.com/magisk3171/demo' --timeout 1)"
 rc=$?
 set -e
-[[ $rc -eq 0 ]] || { echo "FAIL: ambiguity advisory must never fail strict, got $rc: $out" >&2; exit 1; }
+[[ $rc -eq 1 ]] || { echo "FAIL: strict must fail on both-trackers ambiguity, got $rc: $out" >&2; exit 1; }
+printf '%s\n' "$out" | grep -q '^AMBIGUOUS: #274 exists on both trackers' \
+  || { echo "FAIL: AMBIGUOUS verdict line missing: $out" >&2; exit 1; }
+printf '%s\n' "$out" | grep -q '^Issue-link check: 1 ok, 1 warnings, 0 skipped (strict: 0 dead, 1 ambiguous)$' \
+  || { echo "FAIL: ambiguous summary missing: $out" >&2; exit 1; }
+
+# 12b) The sanctioned pass-through: same strict run, ambiguity explicitly
+# accepted via environment, and again via the CLI flag outranking a strict env.
+set +e
+out="$(env -u MAGISK_TELEGRAM_ISSUE_BASE -u MAGISK_RELEASE_ISSUE_LINK_STRICT CI=true \
+  MAGISK_RELEASE_ISSUE_LINK_ALLOW_AMBIGUOUS=1 \
+  MAGISK_ANDROID_RELEASE_GITHUB_REPOSITORY=example/demo \
+  GITHUB_TOKEN=stub-token python3 "$checker" --changelog "$changelog" --tag v2.1.0 \
+  --project-url 'https://gitlab.com/magisk3171/demo' --timeout 1)"
+rc=$?
+set -e
+[[ $rc -eq 0 ]] || { echo "FAIL: allow env must pass the ambiguity gate, got $rc: $out" >&2; exit 1; }
+printf '%s\n' "$out" | grep -q 'ambiguity explicitly allowed' \
+  || { echo "FAIL: allowed annotation missing: $out" >&2; exit 1; }
+set +e
+out="$(env -u MAGISK_TELEGRAM_ISSUE_BASE -u MAGISK_RELEASE_ISSUE_LINK_STRICT \
+  -u MAGISK_RELEASE_ISSUE_LINK_ALLOW_AMBIGUOUS CI=true \
+  MAGISK_ANDROID_RELEASE_GITHUB_REPOSITORY=example/demo \
+  GITHUB_TOKEN=stub-token python3 "$checker" --changelog "$changelog" --tag v2.1.0 \
+  --allow-ambiguous on --project-url 'https://gitlab.com/magisk3171/demo' --timeout 1)"
+rc=$?
+set -e
+[[ $rc -eq 0 ]] || { echo "FAIL: --allow-ambiguous must pass, got $rc: $out" >&2; exit 1; }
 
 # 13) A declared base (GitHub-side declaration) silences the advisory.
 out="$(env -u MAGISK_TELEGRAM_ISSUE_BASE MAGISK_RELEASE_ISSUE_LINK_STRICT=off \

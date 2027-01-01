@@ -16,11 +16,13 @@ stay UNVERIFIED/WARN and never fail, in either mode.
 
 An unpinned token whose GitHub-default URL is alive is additionally checked
 against the GitLab project (CI_PROJECT_URL); when BOTH hosts carry the number
-the tool prints an advisory WARN naming both URLs, because existence cannot
-reveal which tracker the author meant. Declaring the project tracker via
-MAGISK_TELEGRAM_ISSUE_BASE (either host) or pinning the number in
-MAGISK_TELEGRAM_ISSUE_LINKS silences the advisory and IS the answer to the
-ambiguity. The advisory never fails the run.
+existence cannot reveal which tracker the author meant. Strict mode treats
+that ambiguity as a failure (AMBIGUOUS verdict) unless the run explicitly
+accepts it via MAGISK_RELEASE_ISSUE_LINK_ALLOW_AMBIGUOUS=1 (or
+--allow-ambiguous on). The sanctioned fixes stay declaring the project
+tracker via MAGISK_TELEGRAM_ISSUE_BASE (either host) or pinning the number
+in MAGISK_TELEGRAM_ISSUE_LINKS; lenient mode keeps reporting ambiguity as a
+WARN.
 """
 from __future__ import annotations
 
@@ -88,8 +90,16 @@ def main() -> int:
                         help="fail (exit 1) on confirmed-dead or unresolvable references; "
                              "auto = strict inside CI, lenient outside (env: "
                              "MAGISK_RELEASE_ISSUE_LINK_STRICT=0|1)")
+    parser.add_argument("--allow-ambiguous",
+                        choices=("on", "off", "1", "0", "true", "false", "yes", "no"),
+                        default="",
+                        help="accept both-trackers ambiguity instead of failing "
+                             "(default: read MAGISK_RELEASE_ISSUE_LINK_ALLOW_AMBIGUOUS)")
     args = parser.parse_args()
     strict = resolve_strict_mode(args.strict, "MAGISK_RELEASE_ISSUE_LINK_STRICT")
+    allow_raw = args.allow_ambiguous.strip().lower() or os.environ.get(
+        "MAGISK_RELEASE_ISSUE_LINK_ALLOW_AMBIGUOUS", "").strip().lower()
+    allow_ambiguous = allow_raw in ("1", "on", "true", "yes")
 
     try:
         issue_map = parse_issue_map(args.issue_links)
@@ -114,7 +124,7 @@ def main() -> int:
             print("PASS: issue-link check: no issue references in the release section")
             return 0
 
-        ok = warns = skips = dead = 0
+        ok = warns = skips = dead = ambiguous = 0
         capped = tokens[: args.max_checks]
         for issue in capped:
             url = resolve_issue_url(issue, issue_map, issue_base, args.project_url)
@@ -134,9 +144,17 @@ def main() -> int:
                         alt_verdict, _alt_detail = check_url(alt, args.timeout)
                         if alt_verdict == "OK":
                             warns += 1
-                            print(f"WARN: #{issue} exists on both trackers; rendered {url} "
-                                  f"but {alt} also exists - pin MAGISK_TELEGRAM_ISSUE_LINKS "
-                                  f"(or declare MAGISK_TELEGRAM_ISSUE_BASE) to disambiguate")
+                            if strict and not allow_ambiguous:
+                                ambiguous += 1
+                                print(f"AMBIGUOUS: #{issue} exists on both trackers; rendered {url} "
+                                      f"but {alt} also exists - pin MAGISK_TELEGRAM_ISSUE_LINKS "
+                                      f"(or declare MAGISK_TELEGRAM_ISSUE_BASE), or accept with "
+                                      f"MAGISK_RELEASE_ISSUE_LINK_ALLOW_AMBIGUOUS=1")
+                            else:
+                                note = " (ambiguity explicitly allowed)" if allow_ambiguous else ""
+                                print(f"WARN: #{issue} exists on both trackers; rendered {url} "
+                                      f"but {alt} also exists - pin MAGISK_TELEGRAM_ISSUE_LINKS "
+                                      f"(or declare MAGISK_TELEGRAM_ISSUE_BASE) to disambiguate{note}")
             elif verdict == "DEAD":
                 warns += 1
                 dead += 1
@@ -149,8 +167,9 @@ def main() -> int:
             skips += 1
             print(f"WARN: #{issue} not checked (--max-checks {args.max_checks} reached)")
         if strict:
-            print(f"Issue-link check: {ok} ok, {warns} warnings, {skips} skipped (strict: {dead} dead)")
-            return 1 if dead else 0
+            print(f"Issue-link check: {ok} ok, {warns} warnings, {skips} skipped "
+                  f"(strict: {dead} dead, {ambiguous} ambiguous)")
+            return 1 if (dead or ambiguous) else 0
         print(f"Issue-link check: {ok} ok, {warns} warnings, {skips} skipped (non-blocking)")
     except Exception as exc:  # noqa: BLE001 — a broken checker must never break a release
         print(f"WARN: issue-link check aborted: {exc}")
