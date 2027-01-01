@@ -313,6 +313,46 @@ mapfile -t glab_calls < "$glab_calls_file"
 }
 
 # ---------------------------------------------------------------------------
+# 6c. A failed protected-tag lift must fail closed and leave nothing armed:
+#     the rule was never deleted, so no POST-restore may follow, and the EXIT
+#     trap installed before the lift must not survive into the shell exit
+#     reading dead function state (27.1.0-era "restore_needed: unbound
+#     variable" aborts).
+# ---------------------------------------------------------------------------
+reset_calls
+
+glab() {
+  printf '%q ' "$@" >> "$glab_calls_file"
+  printf '\n' >> "$glab_calls_file"
+  if [[ "$*" == *"projects/:fullpath/protected_tags"* && "$*" != *"protected_tags/"* && "$*" != *"DELETE"* && "$*" != *"POST"* ]]; then
+    printf '[{"name":"v*","create_access_levels":[{"access_level":40}]}]'
+    return 0
+  fi
+  if [[ "$*" == *"--method DELETE"* ]]; then
+    return 1
+  fi
+  return 0
+}
+
+err_file="$tmp_dir/lift-fail.err"
+set +e
+( delete_remote_tag_if_exists "$workspace" v3.3.1 origin ) > "$tmp_dir/lift-fail.out" 2> "$err_file"
+rc=$?
+set -e
+[[ $rc -ne 0 ]] || { echo "FAIL: a failed protected-tag lift must fail the caller" >&2; exit 1; }
+if grep -q "unbound variable" "$err_file"; then
+  echo "FAIL: the EXIT trap must not read dead locals after a failed lift:" >&2
+  cat "$err_file" >&2
+  exit 1
+fi
+
+mapfile -t glab_calls < "$glab_calls_file"
+[[ "${#glab_calls[@]}" -eq 2 ]] || {
+  echo "FAIL: a failed lift must not POST a restore, got ${#glab_calls[@]}" >&2
+  exit 1
+}
+
+# ---------------------------------------------------------------------------
 # 7. The branch push must always carry -o ci.skip while the tag push must not,
 #    so the tag pipeline — and only the tag pipeline — owns the release.
 # ---------------------------------------------------------------------------

@@ -125,18 +125,29 @@ with_protected_tag_unlocked() {
 
   echo "WARN: protected-tag rule '$rule_name' covers $tag_name; temporarily lifting it" >&2
 
-  local restore_needed=true
+  # The EXIT trap below fires when the shell leaves this function's dynamic
+  # scope (any later set -e abort or plain exit), so every value the trap
+  # reads has to be global: function-locals are gone by then and an unbound
+  # reference inside the trap (27.1.0-era: "restore_needed: unbound
+  # variable") aborts the restore. Arm the flag only once the DELETE really
+  # lifted the rule; a flapped lift has nothing to restore, and a failed lift
+  # must leave no armed trap behind.
+  _PTU_RESTORE_NEEDED=false
+  _PTU_RULE_NAME="$rule_name"
+  _PTU_RULE_JSON="$rule_json"
+  _PTU_ROOT_DIR="$root_dir"
   restore_protected_tag() {
-    if [[ "$restore_needed" == "true" ]]; then
-      echo "Restoring protected-tag rule: $rule_name" >&2
+    if [[ "${_PTU_RESTORE_NEEDED:-false}" == "true" ]]; then
+      _PTU_RESTORE_NEEDED=false
+      echo "Restoring protected-tag rule: $_PTU_RULE_NAME" >&2
       # Rebuild the rule from --field arguments: `glab api --input -` sends no
       # JSON content type and GitLab answers HTTP 415, silently leaving the tag
       # unprotected.
-      local -a fields=(--field "name=$rule_name")
+      local -a fields=(--field "name=$_PTU_RULE_NAME")
       local level
       while IFS= read -r level; do
         [[ -n "$level" ]] && fields+=(--field "create_access_level=$level")
-      done < <(printf '%s' "$rule_json" | python3 -c '
+      done < <(printf '%s' "$_PTU_RULE_JSON" | python3 -c '
 import json, sys
 rule = json.load(sys.stdin)
 for entry in rule.get("create_access_levels") or []:
@@ -144,8 +155,8 @@ for entry in rule.get("create_access_levels") or []:
     if level is not None:
         print(level)
 ')
-      if ! (cd "$root_dir" && glab api --method POST "projects/:fullpath/protected_tags" "${fields[@]}") >/dev/null; then
-        echo "WARN: failed to restore protected-tag rule '$rule_name'" >&2
+      if ! (cd "$_PTU_ROOT_DIR" && glab api --method POST "projects/:fullpath/protected_tags" "${fields[@]}") >/dev/null; then
+        echo "WARN: failed to restore protected-tag rule '$_PTU_RULE_NAME'" >&2
       fi
     fi
   }
@@ -153,14 +164,15 @@ for entry in rule.get("create_access_levels") or []:
 
   if ! (cd "$root_dir" && glab api --method DELETE "projects/:fullpath/protected_tags/$rule_name") >/dev/null; then
     echo "ERROR: failed to lift protected-tag rule '$rule_name'" >&2
+    trap - EXIT
     return 1
   fi
+  _PTU_RESTORE_NEEDED=true
 
   local status=0
   "$@" || status=$?
 
   restore_protected_tag
-  restore_needed=false
   trap - EXIT
 
   return "$status"
