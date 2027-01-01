@@ -54,6 +54,11 @@ delete_local_tag_if_exists() {
   local root_dir="$1"
   local tag_name="$2"
 
+  if [[ "${RELEASE_TAG_DRY_RUN:-false}" == "true" ]]; then
+    echo "DRY-RUN: skipped local tag deletion for $tag_name"
+    return 0
+  fi
+
   if git -C "$root_dir" rev-parse -q --verify "refs/tags/$tag_name" >/dev/null; then
     local old_ref
     old_ref="$(git -C "$root_dir" rev-list -n 1 "$tag_name" 2>/dev/null || true)"
@@ -108,6 +113,11 @@ with_protected_tag_unlocked() {
   local root_dir="$1"
   local tag_name="$2"
   shift 2
+
+  if [[ "${RELEASE_TAG_DRY_RUN:-false}" == "true" ]]; then
+    echo "DRY-RUN: skipped protected-tag unlock and wrapped command for $tag_name"
+    return 0
+  fi
 
   local rule_json rc=0
   find_matching_protected_tag "$root_dir" "$tag_name" || rc=$?
@@ -185,6 +195,11 @@ delete_gitlab_release_if_exists() {
   local root_dir="$1"
   local tag_name="$2"
 
+  if [[ "${RELEASE_TAG_DRY_RUN:-false}" == "true" ]]; then
+    echo "DRY-RUN: skipped GitLab release lookup-and-delete for $tag_name"
+    return 0
+  fi
+
   if (cd "$root_dir" && glab api "projects/:fullpath/releases/$tag_name" >/dev/null 2>&1); then
     echo "WARN: GitLab release exists, deleting before republish: $tag_name"
     if ! (cd "$root_dir" && glab api --method DELETE "projects/:fullpath/releases/$tag_name" >/dev/null 2>&1); then
@@ -199,6 +214,11 @@ delete_remote_tag_if_exists() {
   local root_dir="$1"
   local tag_name="$2"
   local remote_name="$3"
+
+  if [[ "${RELEASE_TAG_DRY_RUN:-false}" == "true" ]]; then
+    echo "DRY-RUN: skipped remote tag existence check and deletion for $tag_name on $remote_name (protected-tag unlock included)"
+    return 0
+  fi
 
   local remote_output
   local remote_ref
@@ -220,6 +240,11 @@ delete_remote_tag_if_exists() {
 set_protected_branch_force_push() {
   local root_dir="$1"
   local allow_force_push="$2"
+
+  if [[ "${RELEASE_TAG_DRY_RUN:-false}" == "true" ]]; then
+    echo "DRY-RUN: skipped protected-branch force-push toggle ($allow_force_push)"
+    return 0
+  fi
 
   (
     cd "$root_dir"
@@ -284,6 +309,11 @@ push_release_branch() {
   local remote_name="$2"
   local current_branch="$3"
 
+  if [[ "${RELEASE_TAG_DRY_RUN:-false}" == "true" ]]; then
+    echo "DRY-RUN: skipped branch push of $current_branch to $remote_name (lease=${release_remote_branch_commit:-<absent>} force=${release_force_push_required})"
+    return 0
+  fi
+
   (
     set -euo pipefail
     local force_push_enabled=false
@@ -324,6 +354,11 @@ create_signed_tag() {
   local tag_name="$2"
   local remote_name="$3"
   local current_branch="$4"
+
+  if [[ "${RELEASE_TAG_DRY_RUN:-false}" == "true" ]]; then
+    echo "DRY-RUN: skipped signed tag creation of $tag_name plus branch and tag push to $remote_name"
+    return 0
+  fi
 
   git -C "$root_dir" tag -s "$tag_name" -m "$tag_name"
   # The tag push owns the release pipeline. Avoid creating a redundant branch
@@ -398,6 +433,10 @@ release_tag() {
 
   echo "Release tag: $tag_name (branch: $current_branch, remote: $remote_name)"
 
+  if [[ "${RELEASE_TAG_DRY_RUN:-false}" == "true" ]]; then
+    echo "DRY-RUN mode: all prechecks run; every mutation (branch push, protected-rule edits, tag/release deletions, tag signing and pushes) is reported and skipped."
+  fi
+
   # Snapshot the branch *before* the checks: they can run long enough for the
   # remote to move, and the push below must not silently overwrite it.
   check_branch_state_before_checks "$root_dir" "$remote_name" "$current_branch"
@@ -440,7 +479,11 @@ release_tag() {
   delete_remote_tag_if_exists "$root_dir" "$tag_name" "$remote_name"
   create_signed_tag "$root_dir" "$tag_name" "$remote_name" "$current_branch"
 
-  echo "Created and pushed tag: $tag_name"
+  if [[ "${RELEASE_TAG_DRY_RUN:-false}" == "true" ]]; then
+    echo "DRY-RUN complete: prechecks passed for $tag_name; no mutations were performed."
+  else
+    echo "Created and pushed tag: $tag_name"
+  fi
 }
 
 # Optional: Run common Gradle CI/Test checks
@@ -582,7 +625,15 @@ PY
 
 # If sourced directly (not from a wrapper), run with defaults
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
-  if [[ -n "${1:-}" ]] && [[ -d "$1" ]]; then
+  for cli_arg in "$@"; do
+    if [[ "$cli_arg" == "--dry-run" ]]; then
+      export RELEASE_TAG_DRY_RUN=true
+    fi
+  done
+  if [[ "${RELEASE_TAG_DRY_RUN:-false}" == "true" ]]; then
+    echo "release_tag.sh --dry-run: prechecks only, nothing will be written or pushed."
+  fi
+  if [[ -n "${1:-}" ]] && [[ -d "$1" ]] && [[ "$1" != "--dry-run" ]]; then
     ROOT_DIR="$1"
   else
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
