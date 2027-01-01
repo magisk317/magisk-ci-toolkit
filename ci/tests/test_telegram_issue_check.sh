@@ -180,4 +180,47 @@ rc=$?
 set -e
 [[ $rc -eq 0 ]] || { echo "FAIL: strict env must outrank CI auto, got $rc: $out" >&2; exit 1; }
 
+# 12) Ambiguity advisory: bare #274 resolved via the undeclared GitHub channel
+# default, and the stub says the GitLab project carries it too -> WARN naming
+# both URLs, exit stays 0 even under strict (advisory is never fatal).
+cat > "$changelog" <<'MD'
+## [v2.1.0] - 2027-01-01
+- `[fix]` ambiguous thing. #274
+MD
+out="$(env -u MAGISK_TELEGRAM_ISSUE_BASE MAGISK_ANDROID_RELEASE_GITHUB_REPOSITORY=example/demo \
+  GITHUB_TOKEN=stub-token python3 "$checker" --changelog "$changelog" --tag v2.1.0 \
+  --project-url 'https://gitlab.com/magisk3171/demo' --timeout 1)"
+printf '%s\n' "$out" | grep -q '^WARN: #274 exists on both trackers; rendered https://github.com/example/demo/issues/274 but https://gitlab.com/magisk3171/demo/-/issues/274 also exists' \
+  || { echo "FAIL: ambiguity advisory missing: $out" >&2; exit 1; }
+printf '%s\n' "$out" | grep -q '^Issue-link check: 1 ok, 1 warnings, 0 skipped (non-blocking)$' \
+  || { echo "FAIL: ambiguity must count as one warning: $out" >&2; exit 1; }
+set +e
+out="$(env -u MAGISK_TELEGRAM_ISSUE_BASE -u MAGISK_RELEASE_ISSUE_LINK_STRICT CI=true \
+  MAGISK_ANDROID_RELEASE_GITHUB_REPOSITORY=example/demo \
+  GITHUB_TOKEN=stub-token python3 "$checker" --changelog "$changelog" --tag v2.1.0 \
+  --project-url 'https://gitlab.com/magisk3171/demo' --timeout 1)"
+rc=$?
+set -e
+[[ $rc -eq 0 ]] || { echo "FAIL: ambiguity advisory must never fail strict, got $rc: $out" >&2; exit 1; }
+
+# 13) A declared base (GitHub-side declaration) silences the advisory.
+out="$(env -u MAGISK_TELEGRAM_ISSUE_BASE MAGISK_RELEASE_ISSUE_LINK_STRICT=off \
+  MAGISK_ANDROID_RELEASE_GITHUB_REPOSITORY=example/demo GITHUB_TOKEN=stub-token \
+  python3 "$checker" --changelog "$changelog" --tag v2.1.0 \
+  --issue-base 'https://github.com/example/demo' \
+  --project-url 'https://gitlab.com/magisk3171/demo' --timeout 1)"
+if printf '%s\n' "$out" | grep -q 'exists on both trackers'; then
+  echo "FAIL: declared base must silence the advisory: $out" >&2; exit 1
+fi
+
+# 14) An explicit pin silences the advisory for that number.
+out="$(env -u MAGISK_TELEGRAM_ISSUE_BASE \
+  MAGISK_ANDROID_RELEASE_GITHUB_REPOSITORY=example/demo GITHUB_TOKEN=stub-token \
+  python3 "$checker" --changelog "$changelog" --tag v2.1.0 \
+  --issue-links '274=https://github.com/example/demo/issues/274' \
+  --project-url 'https://gitlab.com/magisk3171/demo' --timeout 1)"
+if printf '%s\n' "$out" | grep -q 'exists on both trackers'; then
+  echo "FAIL: pinned number must not be flagged ambiguous: $out" >&2; exit 1
+fi
+
 echo 'Telegram issue-link checker tests passed'

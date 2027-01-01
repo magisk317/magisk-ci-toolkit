@@ -13,6 +13,14 @@ confirms DEAD, or one that no base or mapping can resolve, fails the run with
 a DEAD verdict: a dead issue link in a release announcement is a content
 defect, not an infrastructure hiccup. Network, token and rate-limit problems
 stay UNVERIFIED/WARN and never fail, in either mode.
+
+An unpinned token whose GitHub-default URL is alive is additionally checked
+against the GitLab project (CI_PROJECT_URL); when BOTH hosts carry the number
+the tool prints an advisory WARN naming both URLs, because existence cannot
+reveal which tracker the author meant. Declaring the project tracker via
+MAGISK_TELEGRAM_ISSUE_BASE (either host) or pinning the number in
+MAGISK_TELEGRAM_ISSUE_LINKS silences the advisory and IS the answer to the
+ambiguity. The advisory never fails the run.
 """
 from __future__ import annotations
 
@@ -20,6 +28,7 @@ import argparse
 import os
 import re
 import sys
+from urllib.parse import urlparse
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from telegram_issue_links import (  # noqa: E402
@@ -38,6 +47,20 @@ from issue_probe import (  # noqa: E402,F401
     gitlab_auth_headers,
     resolve_strict_mode,
 )
+
+
+def alternative_gitlab_url(url: str, issue: str, project_url: str, base_declared: bool) -> str:
+    """The GitLab-side URL to cross-check, or "" when no meaningful alternative exists.
+
+    Only a GitHub-channel-default resolution of an UNPINNED token is ambiguous:
+    an explicit MAGISK_TELEGRAM_ISSUE_BASE (any host) declares which tracker the
+    project means, and a MAGISK_TELEGRAM_ISSUE_LINKS entry is resolved intent.
+    """
+    if base_declared or not project_url:
+        return ""
+    if urlparse(url).netloc != "github.com":
+        return ""
+    return project_url.rstrip("/") + "/-/issues/" + issue
 
 
 def extract_section(text: str, tag: str) -> str | None:
@@ -72,6 +95,8 @@ def main() -> int:
         issue_map = parse_issue_map(args.issue_links)
         base_raw = args.issue_base or default_issue_base()
         issue_base = normalize_base(base_raw) if base_raw else ""
+        base_declared = bool(args.issue_base
+                             or os.environ.get("MAGISK_TELEGRAM_ISSUE_BASE", "").strip())
         if args.project_url and not args.project_url.startswith("https://"):
             print(f"WARN: issue-link check: CI_PROJECT_URL is not HTTPS: {args.project_url}")
             return 0
@@ -103,6 +128,15 @@ def main() -> int:
             if verdict == "OK":
                 ok += 1
                 print(f"OK: #{issue} -> {url}")
+                if issue not in issue_map:
+                    alt = alternative_gitlab_url(url, issue, args.project_url, base_declared)
+                    if alt:
+                        alt_verdict, _alt_detail = check_url(alt, args.timeout)
+                        if alt_verdict == "OK":
+                            warns += 1
+                            print(f"WARN: #{issue} exists on both trackers; rendered {url} "
+                                  f"but {alt} also exists - pin MAGISK_TELEGRAM_ISSUE_LINKS "
+                                  f"(or declare MAGISK_TELEGRAM_ISSUE_BASE) to disambiguate")
             elif verdict == "DEAD":
                 warns += 1
                 dead += 1
