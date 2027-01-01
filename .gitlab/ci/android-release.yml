@@ -147,6 +147,18 @@
         MAGISK_ANDROID_RELEASE_VERSION_ARGS="-PversionName=${MAGISK_PLAY_VERSION_NAME:-} -PversionCode=${MAGISK_PLAY_VERSION_CODE:-}"
       fi
       MAGISK_ANDROID_RELEASE_CI_BUILD_ARGS="-PisCiBuild=${MAGISK_IS_CI_BUILD:-false}"
+      # -PcompileSdk gate: MAGISK_ANDROID_COMPILE_SDK declares which SDK the
+      # release builds against, but it never reaches gradle on its own. With-
+      # out an explicit -PcompileSdk the version catalog's default silently
+      # wins, and the outcome (platforms;android-DEV death versus quietly
+      # compiling against the wrong SDK) depends on what the runner happens
+      # to have installed. Declaring the SDK must pair with passing it.
+      if [[ -n "${MAGISK_ANDROID_COMPILE_SDK:-}" ]] \
+         && [[ "${MAGISK_GRADLE_ARGS:-} ${MAGISK_ANDROID_RELEASE_GRADLE_EXTRA_ARGS:-}" != *"-PcompileSdk"* ]]; then
+        echo "ERROR: MAGISK_ANDROID_COMPILE_SDK=$MAGISK_ANDROID_COMPILE_SDK is declared but no -PcompileSdk reaches gradle; the catalog default would silently decide the compile SDK." >&2
+        echo "ERROR: add -PcompileSdk=<value matching MAGISK_ANDROID_COMPILE_SDK> to MAGISK_ANDROID_RELEASE_GRADLE_EXTRA_ARGS." >&2
+        exit 1
+      fi
       KEYSTORE_FILE="$keystore_path" \
       STORE_PASSWORD="$STORE_PASSWORD" \
       KEY_ALIAS="$KEY_ALIAS" \
@@ -212,6 +224,18 @@
         MAGISK_ANDROID_RELEASE_VERSION_ARGS="-PversionName=${MAGISK_PLAY_VERSION_NAME:-} -PversionCode=${MAGISK_PLAY_VERSION_CODE:-}"
       fi
       MAGISK_ANDROID_RELEASE_CI_BUILD_ARGS="-PisCiBuild=${MAGISK_IS_CI_BUILD:-false}"
+      # -PcompileSdk gate: MAGISK_ANDROID_COMPILE_SDK declares which SDK the
+      # release builds against, but it never reaches gradle on its own. With-
+      # out an explicit -PcompileSdk the version catalog's default silently
+      # wins, and the outcome (platforms;android-DEV death versus quietly
+      # compiling against the wrong SDK) depends on what the runner happens
+      # to have installed. Declaring the SDK must pair with passing it.
+      if [[ -n "${MAGISK_ANDROID_COMPILE_SDK:-}" ]] \
+         && [[ "${MAGISK_GRADLE_ARGS:-} ${MAGISK_ANDROID_RELEASE_GRADLE_EXTRA_ARGS:-}" != *"-PcompileSdk"* ]]; then
+        echo "ERROR: MAGISK_ANDROID_COMPILE_SDK=$MAGISK_ANDROID_COMPILE_SDK is declared but no -PcompileSdk reaches gradle; the catalog default would silently decide the compile SDK." >&2
+        echo "ERROR: add -PcompileSdk=<value matching MAGISK_ANDROID_COMPILE_SDK> to MAGISK_ANDROID_RELEASE_GRADLE_EXTRA_ARGS." >&2
+        exit 1
+      fi
       KEYSTORE_FILE="$keystore_path" \
       STORE_PASSWORD="$STORE_PASSWORD" \
       KEY_ALIAS="$KEY_ALIAS" \

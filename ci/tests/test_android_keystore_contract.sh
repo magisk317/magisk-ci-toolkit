@@ -20,6 +20,14 @@ if [ "$mkdir_count" -lt 2 ]; then
   fail "android-release.yml must have mkdir -p for keystore_path in both apk and aab release jobs (found $mkdir_count)"
 fi
 
+# Structural plumbing gate: both release jobs (apk + aab) must refuse a
+# declared MAGISK_ANDROID_COMPILE_SDK that no -PcompileSdk carries to gradle
+# (the catalog default silently wins; 27.1.0-era platforms;android-DEV hole).
+plumb_gate_count=$(grep -c 'is declared but no -PcompileSdk reaches gradle' "$android_release_yml" || true)
+if [ "$plumb_gate_count" -lt 2 ]; then
+  fail "android-release.yml must gate the compileSdk pairing in both release jobs (found $plumb_gate_count)"
+fi
+
 # Simulate keystore creation in a project root (keystore belongs at the root)
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
