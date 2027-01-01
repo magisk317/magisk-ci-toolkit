@@ -40,20 +40,20 @@ make_repo() {
   # Mirrors the real catalogs, which quote both values.
   printf 'versionName = "3.3.1"\nversionCode = "331"\n' > "$dir/gradle/libs.versions.toml"
   cat > "$dir/docs/CHANGELOG.md" <<'MD'
-## [v3.3.1]
+## [v3.3.1] - 2027-01-01
 
 - 版本：`versionCode 331` · `versionName 3.3.1`
 
 ---
 
-## [v3.3.0]
+## [v3.3.0] - 2026-12-01
 
 - 版本：`versionCode 330` · `versionName 3.3.0`
 
 ---
 MD
-  printf 'bug fixes\n' > "$dir/distribution/whatsnew/whatsnew-en-US"
-  printf '修复若干问题\n' > "$dir/distribution/whatsnew/whatsnew-zh-CN"
+  printf 'bug fixes for 3.3.1\n' > "$dir/distribution/whatsnew/whatsnew-en-US"
+  printf '3.3.1 修复若干问题\n' > "$dir/distribution/whatsnew/whatsnew-zh-CN"
   printf '%s\n' "$policy_json" > "$dir/scripts/config/release-policy.json"
 }
 
@@ -408,14 +408,14 @@ printf '000'
 STUB
 chmod +x "$tmp_dir/stubbin/curl"
 cat > "$repo_issue/docs/CHANGELOG.md" <<'MD'
-## [v3.3.1]
+## [v3.3.1] - 2027-01-01
 
 - 版本：`versionCode 331` · `versionName 3.3.1`
 - fix things. #301
 
 ---
 
-## [v3.3.0]
+## [v3.3.0] - 2026-12-01
 
 - 版本：`versionCode 330` · `versionName 3.3.0`
 MD
@@ -465,6 +465,105 @@ out_issue="$(check_issue_links "$repo_bare" v3.3.1 2>&1)"
 [[ "$out_issue" == *"SKIP: issue-link check has no changelog"* ]] || {
   echo "FAIL: missing changelog should skip: $out_issue" >&2; exit 1
 }
+
+# ---------------------------------------------------------------------------
+# 15. Preflight shape gates (27.1.0 lessons): the released changelog section
+#     must be dated, every whatsnew must mention the shipped version, and the
+#     tag tip must be the finalize commit. The shared fixtures are not git
+#     repos, so finalize-tip SKIPs everywhere earlier; this case builds a
+#     real git repo and exercises all three gates plus their kill switches.
+# ---------------------------------------------------------------------------
+repo_shape="$tmp_dir/repo-shape"
+make_repo "$repo_shape" "$(base_policy)"
+command git init -q "$repo_shape"
+command git -C "$repo_shape" config user.email guard-test@invalid
+command git -C "$repo_shape" config user.name guard-test
+command git -C "$repo_shape" add -A
+command git -C "$repo_shape" commit -q -m 'docs(release): finalize v3.3.1 notes'
+
+export MAGISK_RELEASE_POLICY_FILE="$repo_shape/scripts/config/release-policy.json"
+export MAGISK_RELEASE_REQUIRE_TOOLKIT_PIN=false
+export MAGISK_RELEASE_REQUIRE_SUBMODULE_POINTERS=false
+export MAGISK_RELEASE_REQUIRE_WRAPPER_SHA=false
+export MAGISK_RELEASE_REQUIRE_CI_LINT=false
+export MAGISK_RELEASE_REQUIRE_ISSUE_LINKS=false
+
+set +e
+out_shape="$(check_release_guard "$repo_shape" v3.3.1)"
+rc_shape=$?
+set -e
+[[ $rc_shape -eq 0 ]] || { echo "FAIL: a finalized shape must pass the guard: $out_shape" >&2; exit 1; }
+printf '%s\n' "$out_shape" | grep -q '^PASS: changelog section for v3.3.1 is dated' || {
+  echo "FAIL: dated-header PASS missing: $out_shape" >&2; exit 1; }
+printf '%s\n' "$out_shape" | grep -q '^PASS: release tip is the finalize commit for v3.3.1' || {
+  echo "FAIL: finalize-tip PASS missing: $out_shape" >&2; exit 1; }
+
+# 15a. Undated changelog header fails; the kill switch takes the rule out.
+sed -i -e 's/^## \[v3\.3\.1\] - [0-9-]*$/## [v3.3.1]/' "$repo_shape/docs/CHANGELOG.md"
+set +e
+out_nodate="$(check_release_guard "$repo_shape" v3.3.1)"
+rc_nodate=$?
+set -e
+[[ $rc_nodate -ne 0 ]] || { echo "FAIL: undated changelog header must fail: $out_nodate" >&2; exit 1; }
+printf '%s\n' "$out_nodate" | grep -q 'must carry the release date' || {
+  echo "FAIL: date rule not named: $out_nodate" >&2; exit 1; }
+export MAGISK_RELEASE_REQUIRE_CHANGELOG_DATE=false
+set +e
+out_nodate_off="$(check_release_guard "$repo_shape" v3.3.1)"
+rc_nodate_off=$?
+set -e
+[[ $rc_nodate_off -eq 0 ]] || { echo "FAIL: changelog-date kill switch not honoured: $out_nodate_off" >&2; exit 1; }
+unset MAGISK_RELEASE_REQUIRE_CHANGELOG_DATE
+sed -i -e 's/^## \[v3\.3\.1\]$/## [v3.3.1] - 2027-01-01/' "$repo_shape/docs/CHANGELOG.md"
+
+# 15b. A whatsnew that never names the version fails; the kill switch frees it.
+printf 'bug fixes\n' > "$repo_shape/distribution/whatsnew/whatsnew-en-US"
+set +e
+out_wn="$(check_release_guard "$repo_shape" v3.3.1)"
+rc_wn=$?
+set -e
+[[ $rc_wn -ne 0 ]] || { echo "FAIL: versionless whatsnew must fail: $out_wn" >&2; exit 1; }
+printf '%s\n' "$out_wn" | grep -q 'never mentions version 3.3.1' || {
+  echo "FAIL: whatsnew version rule not named: $out_wn" >&2; exit 1; }
+export MAGISK_RELEASE_REQUIRE_WHATSNEW_VERSION_LINE=false
+set +e
+out_wn_off="$(check_release_guard "$repo_shape" v3.3.1)"
+rc_wn_off=$?
+set -e
+[[ $rc_wn_off -eq 0 ]] || { echo "FAIL: whatsnew kill switch not honoured: $out_wn_off" >&2; exit 1; }
+unset MAGISK_RELEASE_REQUIRE_WHATSNEW_VERSION_LINE
+printf 'bug fixes for 3.3.1\n' > "$repo_shape/distribution/whatsnew/whatsnew-en-US"
+
+# 15c. A tip that is not the finalize commit fails; the kill switch frees it.
+command git -C "$repo_shape" commit -q --allow-empty -m 'chore: unrelated thing'
+set +e
+out_tip="$(check_release_guard "$repo_shape" v3.3.1)"
+rc_tip=$?
+set -e
+[[ $rc_tip -ne 0 ]] || { echo "FAIL: non-finalize tip must fail: $out_tip" >&2; exit 1; }
+printf '%s\n' "$out_tip" | grep -q "release tip must be 'docs(release): finalize v3.3.1" || {
+  echo "FAIL: finalize-tip rule not named: $out_tip" >&2; exit 1; }
+export MAGISK_RELEASE_REQUIRE_FINALIZE_TIP=false
+set +e
+out_tip_off="$(check_release_guard "$repo_shape" v3.3.1)"
+rc_tip_off=$?
+set -e
+[[ $rc_tip_off -eq 0 ]] || { echo "FAIL: finalize-tip kill switch not honoured: $out_tip_off" >&2; exit 1; }
+unset MAGISK_RELEASE_REQUIRE_FINALIZE_TIP
+
+# Restoring the finalize tip turns the whole guard green again.
+command git -C "$repo_shape" commit -q --allow-empty -m 'docs(release): finalize v3.3.1 notes'
+set +e
+out_shape2="$(check_release_guard "$repo_shape" v3.3.1)"
+rc_shape2=$?
+set -e
+[[ $rc_shape2 -eq 0 ]] || { echo "FAIL: restored shape must pass again: $out_shape2" >&2; exit 1; }
+
+unset MAGISK_RELEASE_REQUIRE_TOOLKIT_PIN
+unset MAGISK_RELEASE_REQUIRE_SUBMODULE_POINTERS
+unset MAGISK_RELEASE_REQUIRE_WRAPPER_SHA
+unset MAGISK_RELEASE_REQUIRE_CI_LINT
+unset MAGISK_RELEASE_REQUIRE_ISSUE_LINKS
 
 echo "Release guard new-check tests passed"
 

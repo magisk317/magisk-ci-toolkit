@@ -161,6 +161,17 @@ check_changelog_section() {
 
   if grep -Fq "## [v$version_name]" "$changelog_file"; then
     echo "PASS: changelog contains section for v$version_name"
+    # CalVer releases decide their date at tag time; the decision must be
+    # visible in the section header itself, not only somewhere in the body.
+    if [[ "${MAGISK_RELEASE_REQUIRE_CHANGELOG_DATE:-true}" == "true" ]]; then
+      local header_line
+      header_line="$(grep -F "## [v${version_name}]" "$changelog_file" | head -n 1)"
+      if ! printf '%s\n' "$header_line" | grep -Eq -- '- [0-9]{4}-[0-9]{2}-[0-9]{2}[[:space:]]*$'; then
+        echo "FAIL: changelog header for v$version_name must carry the release date ('## [v$version_name] - YYYY-MM-DD')"
+        return 1
+      fi
+      echo "PASS: changelog section for v$version_name is dated"
+    fi
     return 0
   else
     echo "FAIL: changelog section not found: ## [v$version_name] in $changelog_file"
@@ -270,6 +281,13 @@ check_whatsnew_locales() {
       fail=1
     else
       echo "PASS: $locale length=$count/$max_len"
+      # The list shipped to the store must name the version it ships for; a
+      # stale whatsnew copied from the last release reads plausible forever.
+      if [[ "${MAGISK_RELEASE_REQUIRE_WHATSNEW_VERSION_LINE:-true}" == "true" ]] \
+         && ! grep -qF -- "$version_name" "$file"; then
+        echo "FAIL: $file never mentions version $version_name"
+        fail=1
+      fi
     fi
   done
 
@@ -674,6 +692,35 @@ check_issue_links() {
 }
 
 
+# The commit a release tag points at must be the finalize commit for that
+# tag. The 27.1.0 round cut two tags on tips that were not release-notes
+# commits (XSC/MiPush), shipping undated sections and whatsnew lists that
+# were never pointed at the version; the owner ruled the guard must fail
+# such shapes outright. `command git` on purpose: the test suite shadows the
+# git function with a stub.
+check_finalize_tip() {
+  local root_dir="$1"
+  local tag_name="$2"
+  if ! command git -C "$root_dir" rev-parse --verify HEAD >/dev/null 2>&1; then
+    echo "SKIP: finalize-tip check (no git history under $root_dir)"
+    return 0
+  fi
+  local want="$tag_name"
+  [[ -z "$want" ]] && want="v${VERSION_NAME:-}"
+  if [[ -z "$want" ]]; then
+    echo "SKIP: finalize-tip check (neither tag nor version name known)"
+    return 0
+  fi
+  local subject
+  subject="$(command git -C "$root_dir" log -1 --format=%s)"
+  if [[ "$subject" != "docs(release): finalize $want"* ]]; then
+    echo "FAIL: release tip must be 'docs(release): finalize $want ...' - the finalize commit comes last, carrying the dated CHANGELOG section and the whatsnew/fastlane notes"
+    return 1
+  fi
+  echo "PASS: release tip is the finalize commit for $want"
+  return 0
+}
+
 check_release_guard() {
   local root_dir="${1:-.}"
   local tag_name="${2:-}"
@@ -703,6 +750,7 @@ check_release_guard() {
   if [[ "${MAGISK_RELEASE_REQUIRE_CI_LINT:-true}" == true ]]; then check_gitlab_ci_lint "$root_dir" || fail=1; fi
   # Lenient outside CI, strict inside CI: see check_issue_links above.
   if [[ "${MAGISK_RELEASE_REQUIRE_ISSUE_LINKS:-true}" == true ]]; then check_issue_links "$root_dir" "$tag_name" || fail=1; fi
+  if [[ "${MAGISK_RELEASE_REQUIRE_FINALIZE_TIP:-true}" == true ]]; then check_finalize_tip "$root_dir" "$tag_name" || fail=1; fi
 
   # Play listing metadata is optional and declared per project in the policy.
   if [[ -n "${MAGISK_RELEASE_WHATSNEW_LOCALES:-}" ]]; then
