@@ -162,6 +162,15 @@
 
       telegram_version_hashtag() {
         local version="${MAGISK_TELEGRAM_VERSION_NAME:-}"
+        # CalVer keeps the toml versionName at the placeholder baseline while
+        # the build stamps the delivered version into the OTA version file the
+        # marker contract (ci/telegram_ota_marker.sh) already consumes. Prefer
+        # that file over the static toml so the card hashtag matches the APK
+        # instead of the placeholder (27.1.0 card next to a 27.1.2 APK).
+        if [ -z "$version" ] && [ -n "${MAGISK_TELEGRAM_OTA_VERSION_PATH:-}" ] \
+          && [ -f "${CI_PROJECT_DIR:-.}/${MAGISK_TELEGRAM_OTA_VERSION_PATH}" ]; then
+          version="$(tr -d '\r\n' < "${CI_PROJECT_DIR:-.}/${MAGISK_TELEGRAM_OTA_VERSION_PATH}")"
+        fi
         if [ -z "$version" ] && [ -f gradle/libs.versions.toml ]; then
           version="$(awk -F'"' '/^[[:space:]]*versionName[[:space:]]*=/{print $2; exit}' gradle/libs.versions.toml)"
         fi
@@ -180,6 +189,12 @@
 
       telegram_version_display() {
         local version="${MAGISK_TELEGRAM_VERSION_NAME:-}"
+        # Same OTA-file preference as telegram_version_hashtag above; the CI
+        # card title and its hashtag must resolve to one version.
+        if [ -z "$version" ] && [ -n "${MAGISK_TELEGRAM_OTA_VERSION_PATH:-}" ] \
+          && [ -f "${CI_PROJECT_DIR:-.}/${MAGISK_TELEGRAM_OTA_VERSION_PATH}" ]; then
+          version="$(tr -d '\r\n' < "${CI_PROJECT_DIR:-.}/${MAGISK_TELEGRAM_OTA_VERSION_PATH}")"
+        fi
         if [ -z "$version" ] && [ -f gradle/libs.versions.toml ]; then
           version="$(awk -F'"' '/^[[:space:]]*versionName[[:space:]]*=/{print $2; exit}' gradle/libs.versions.toml)"
         fi

@@ -97,6 +97,7 @@ shell:test:
       ci/tests/test_reconcile_github_refs.sh
       ci/tests/test_renovate_serial_loop.sh
       ci/tests/test_gitlab_telegram_release.sh
+      ci/tests/test_gitlab_telegram_ci_ota_version.sh
       ci/tests/test_github_sync_template.sh
       ci/tests/test_linux_release_template.sh
       ci/tests/test_resolve_git_checkout.sh
@@ -135,6 +136,7 @@ shell:test:
     - bash ci/tests/test_reconcile_github_refs.sh
     - bash ci/tests/test_renovate_serial_loop.sh
     - bash ci/tests/test_gitlab_telegram_release.sh
+    - bash ci/tests/test_gitlab_telegram_ci_ota_version.sh
     - bash ci/tests/test_telegram_issue_links.sh
     - bash ci/tests/test_telegram_issue_check.sh
     - bash ci/tests/test_gitlab_ci_vars.sh
