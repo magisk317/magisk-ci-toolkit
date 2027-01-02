@@ -82,6 +82,9 @@ bash "$ROOT_DIR/release/release_notes.sh" \
 assert_not_contains "$TMP_DIR/github-notes.md" \
   'alt="Get it on Google Play"' \
   "disabled Play links must not render a Play badge"
+assert_not_contains "$TMP_DIR/github-notes.md" \
+  'play.google.com' \
+  "disabled Play links must not leak any play.google.com URL"
 assert_contains "$TMP_DIR/github-notes.md" \
   'href="https://github.com/example/demo/releases/tag/v1.2.3"' \
   "non-GitLab notes should preserve the GitHub release badge"
@@ -92,5 +95,27 @@ assert_not_contains "$TMP_DIR/github-notes.md" \
   'alt="Get it on GitLab"' \
   "notes without a GitLab project URL must not render a GitLab badge"
 assert_badge_row "$TMP_DIR/github-notes.md" 1
+
+# The CI release legs always pass --play-url and gate the badge by appending
+# --no-play-link afterwards (MAGISK_ANDROID_RELEASE_SHOW_PLAY_LINK opt-out);
+# the opt-out must win over the provided URL and leave no Play URL anywhere
+# in the body, not just no badge (2027-01-02: the GitHub and
+# Xposed-Modules-Repo legs rendered a badge MiPush had opted out of).
+bash "$ROOT_DIR/release/release_notes.sh" \
+  --tag v1.2.3 \
+  --package-name com.example.demo \
+  --source-repo example/demo \
+  --play-url https://play.google.com/store/apps/details?id=com.example.demo \
+  --no-play-link \
+  --changelog "$TMP_DIR/CHANGELOG.md" \
+  --output "$TMP_DIR/optout-notes.md"
+
+assert_not_contains "$TMP_DIR/optout-notes.md" \
+  'play.google.com' \
+  "--no-play-link must scrub every Play URL from the body, not just the badge"
+assert_not_contains "$TMP_DIR/optout-notes.md" \
+  'alt="Get it on Google Play"' \
+  "--no-play-link must not render a Play badge when --play-url is provided"
+assert_badge_row "$TMP_DIR/optout-notes.md" 1
 
 echo "release notes badge contract tests passed"
