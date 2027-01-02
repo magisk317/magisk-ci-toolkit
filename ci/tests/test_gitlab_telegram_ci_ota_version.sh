@@ -50,12 +50,16 @@ curl() {
 export -f curl
 
 # Runs the extracted CI card script with one OTA version-path value and
-# echoes the captured sendMediaGroup request.
+# echoes the captured sendMediaGroup request. CI_PROJECT_DIR is pinned to the
+# fixture because GitLab jobs define it as a predefined variable; without the
+# pin, the card script's ${CI_PROJECT_DIR:-.} base would resolve the OTA
+# version path against the runner's build directory instead of the fixture.
 run_card() {
   local ota_path=$1
   rm -f "$capture"
   CAPTURE_FILE="$capture" \
   MAGISK_CI_TOOLKIT_DIR="$root_dir" \
+  CI_PROJECT_DIR="$work" \
   TG_BOT_TOKEN=test \
   TG_CHAT_ID=test \
   MAGISK_TELEGRAM_PROJECT_NAME=DemoApp \
