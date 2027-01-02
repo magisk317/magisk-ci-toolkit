@@ -57,7 +57,7 @@ def git(repo: Path, *args: str) -> tuple[str, int]:
             check=False,
             env=env,
         )
-    except OSError as error:  # git missing
+    except OSError:  # git missing
         return "", 127
     return (done.stdout or "").strip(), done.returncode
 
@@ -151,7 +151,6 @@ def evaluate(repo: Path, live: bool) -> tuple[list[str], list[str], list[str]]:
     branch = current_branch(repo)
     if branch is None:
         return rows, drift, ["detached HEAD - cannot map the recorded branch"]
-    upstream_ref = "refs/remotes/origin/%s" % branch
     git(repo, "fetch", "--quiet", "origin", branch)
     remote_branch = "origin/%s" % branch
     has_remote_branch = git(repo, "rev-parse", "--verify", remote_branch)[1] == 0

@@ -267,7 +267,7 @@ def main():
         # 5. Commit Edit
         print(f"Committing edit {edit_id}...")
         commit_url = f"{api_base}/edits/{edit_id}:commit"
-        commit_resp = api_request(commit_url, access_token, method="POST", data=b"{}")
+        api_request(commit_url, access_token, method="POST", data=b"{}")
         print(f"Edit {edit_id} successfully committed! Release is live on track '{args.track}'.")
 
     except Exception as e:

@@ -163,6 +163,35 @@ shell:test:
     - bash ci/tests/test_today_version_name.sh
     - bash scripts/ci/test_android_sdk_channel_isolation.sh
 
+# Python lint gate: ruff's F family only (pyflakes-class definite faults:
+# unused imports/variables, undefined names, redefinitions). Deliberately not
+# format/import-sort opinions - those would churn the tree and were declined.
+# The version is pinned exactly so the gate is reproducible and moves only
+# through a commit here.
+python:lint:
+  extends: .magisk_utility_base
+  stage: test
+  rules:
+    # Same source contract as shell:test: the gate polices merge requests and
+    # default-branch pushes, not scheduled Renovate pipelines.
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+      when: never
+    - if: '$CI_PIPELINE_SOURCE != "pipeline"'
+    - when: never
+  # A transient proxy hiccup during the wheel download must not leave the
+  # default branch red for the day (same transport hardening as the controller
+  # jobs; the job itself is seconds-long, so rerunning it is cheap).
+  retry:
+    max: 2
+  # The utility image bakes python3 but not pip (see docker/ci/Dockerfile), and
+  # Alpine's python enforces PEP 668, hence py3-pip plus --break-system-packages:
+  # a container this job runs in is disposable, no package is being displaced.
+  before_script:
+    - apk add --no-cache bash ca-certificates curl git python3 py3-pip
+  script:
+    - python3 -m pip install --break-system-packages --retries 5 --timeout 30 ruff==0.9.6
+    - ruff check --select F --output-format concise .
+
 # Redundancy mirror of this repository to GitHub.
 sync:github:
   extends: .magisk_github_sync
